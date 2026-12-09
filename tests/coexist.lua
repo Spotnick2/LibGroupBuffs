@@ -10,9 +10,14 @@
 --     read from tests/fixtures/LibGroupBuffs-<tag>.lua) and Buffy carries the
 --     candidate, so the client runs mixed copies;
 --   * in either load order (COEXIST_ORDER). In `standalone-first` the
---     standalone's engine and window are built by the OLD copy's constructors
+--     standalone's instance, engine and UI object are made by the OLD copy
 --     before the candidate loads and upgrades them: the case a newer Buffy
---     installed beside an older standalone gives;
+--     installed beside an older standalone gives. The frames are not: every
+--     host builds them in ui:Init() at PLAYER_LOGIN, which the client fires
+--     after every addon has loaded, so the newest copy builds both windows
+--     here as it does in the client. A window an older copy built is
+--     tests/test_ui_window.lua's case ("A WINDOW built by an older copy");
+--     a host that ever builds its frames at load gets it here unchanged;
 --   * each addon's files get its own private `ns`, and its ADDON_LOADED fires
 --     after its files, before the next addon's; one PLAYER_LOGIN after both.
 --
@@ -155,6 +160,18 @@ for _, h in ipairs({ S, B }) do
         if d.grpID then WoW.Know(d.grpID, d.grp) end
     end
 end
+-- Which material drew each frame's panel: every instance's Apply looks up
+-- LibGlass's lib.impl.Apply at call time, so one wrapper sees them all. Both
+-- hosts use the Clean preset here, so the textures alone cannot tell them apart.
+local appliedBy = {}
+do
+    local impl = LibStub("LibGlass-1.0").impl
+    local apply = impl.Apply
+    impl.Apply = function(inst, frame, ...)
+        appliedBy[frame] = inst
+        return apply(inst, frame, ...)
+    end
+end
 WoW.dispatch("PLAYER_LOGIN")
 WoW.dispatch("SPELLS_CHANGED")
 WoW.flushTimers()
@@ -189,6 +206,9 @@ check(mat ~= lib.glass, L .. "Buffy's material is not the library's default")
 check(B.ui.host.glass == mat, L .. "Buffy's window draws with Buffy's material")
 eq(S.ui.host.glass, nil, L .. HOST .. "'s window draws with the library's default")
 check(B.ui.main ~= S.ui.main, L .. "two windows")
+check(appliedBy[B.ui.main] == mat, L .. "Buffy's panel was drawn by Buffy's material")
+check(appliedBy[S.ui.main] ~= nil and appliedBy[S.ui.main] == lib.glass,
+    L .. HOST .. "'s panel was drawn by the library's default")
 check(B.ui.main:IsShown() and S.ui.main:IsShown(), L .. "both windows open on joining the party")
 
 -- ─── lib.API's shared state ──────────────────────────────────────────────────

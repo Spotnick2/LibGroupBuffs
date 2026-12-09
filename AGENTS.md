@@ -762,12 +762,15 @@ check stays manual.
 the way a player running both has them. The standalone keeps the library tag its `.pkgmeta` pins,
 loaded from `tests/fixtures/LibGroupBuffs-<tag>.lua`, and Buffy carries the candidate, so the
 client runs mixed copies. Both load orders run, each in its own process from the standalone's
-root (its kit, its stub, plus Buffy's globals): in `standalone-first` the standalone's engine
-and window are built by the old copy before the candidate upgrades them, and in `buffy-first`
-both register through the candidate. `tests/coexist.lua` checks:
+root (its kit, its stub, plus Buffy's globals): in `standalone-first` the standalone's instance,
+engine and UI object are made by the old copy before the candidate upgrades them, and in
+`buffy-first` both register through the candidate. The frames are built at `PLAYER_LOGIN`, after
+every addon has loaded, so by the newest copy, as in the client; a window an older copy built
+is `tests/test_ui_window.lua`'s case. `tests/coexist.lua` checks:
 - one library: the newest copy runs, both instances are the ones in `lib.instances`, and both
   see one `lib.API`;
-- materials: Buffy's own, the standalone's the library default, two windows;
+- materials: Buffy's own, the standalone's the library default, two windows, and which material's
+  `Apply` drew each main panel (both hosts use the Clean preset, so textures can't tell);
 - `lib.API`'s shared state: each owner's event failures, one `rankUnreadable` record both
   reports name and both drop, and a foreign spell neither report names;
 - the windows: one's preview, minimize and close leave the other's rows alone; the standalone's
