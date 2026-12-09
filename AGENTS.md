@@ -548,8 +548,12 @@ and the like name those sections.
   `API.eventFailures` and `API.eventFailuresByOwner`. Recipes look API functions up at call time.
   - **Keep the state correct for two hosts at once:** for example, `Engine:SpellReport` reports
     only its own engine's spells from `rankUnreadable`.
-  - **Coverage:** #107's coexistence smoke loads Buffy and the matching standalone in one client
-    and checks it.
+  - **Coverage today is per part, with synthetic hosts:** `tests/test_engine_buffs.lua` checks
+    that `SpellReport` carries only its own engine's spells, and `tests/test_compat.lua` and
+    `tests/test_versions.lua` cover `rankUnreadable` and the per-owner event failures. No test
+    loads two real hosts together yet. That is #107's coexistence smoke (planned: Buffy and the
+    matching standalone in one client), so until it lands a change to shared `lib.API` state
+    needs Buffy and a standalone checked together by hand.
 - **Version bumps:** raise the one `MINOR` in `LibGroupBuffs.lua` whenever behaviour changes, in
   the same PR, so an older embedded copy loses to a newer one, and tag the merge `r<MINOR>` for
   consumers to pin. `LibStub:NewLibrary` returns nil when an equal or newer copy already loaded.
