@@ -8,7 +8,8 @@
 # LIBGLASS and WOWTESTKIT must already point at the host's OWN pins, fetched
 # with the host's own tests/fetch_external.sh and tests/fetch_kit.sh: the
 # shared stub runs on each host's kit, never this library's. Both runs share
-# the host, LibGlass and the kit; only LIBGROUPBUFFS differs.
+# the host, LibGlass and the kit; only LIBGROUPBUFFS differs. Every path may
+# be relative to the caller's directory: the script resolves them all first.
 #
 # Every host tests/test_*.lua runs in its own process, from the host's root,
 # and never stops at the first failure. Raw output goes to
@@ -38,6 +39,14 @@ out=$(abspath "$5")
 here=$(abspath "$(dirname "$0")")
 : "${LIBGLASS:?set LIBGLASS to the host's LibGlass pin}"
 : "${WOWTESTKIT:?set WOWTESTKIT to the host's kit pin}"
+# Absolute before anything reads them: the report records these checkouts and
+# the tests run from the host's root, so a relative path would name one
+# checkout here and load another (or none) there (#109 review).
+p=$(abspath "$LIBGLASS") || { echo "no LibGlass checkout at $LIBGLASS" >&2; exit 2; }
+LIBGLASS=$p
+p=$(abspath "$WOWTESTKIT") || { echo "no WowTestKit checkout at $WOWTESTKIT" >&2; exit 2; }
+WOWTESTKIT=$p
+export LIBGLASS WOWTESTKIT
 
 toc="$host/$name.toc"
 [ -f "$toc" ] || { echo "$name: no $name.toc in $host" >&2; exit 2; }
