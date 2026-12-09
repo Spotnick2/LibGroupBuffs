@@ -553,12 +553,12 @@ and the like name those sections.
   `API.eventFailures` and `API.eventFailuresByOwner`. Recipes look API functions up at call time.
   - **Keep the state correct for two hosts at once:** for example, `Engine:SpellReport` reports
     only its own engine's spells from `rankUnreadable`.
-  - **Coverage today is per part, with synthetic hosts:** `tests/test_engine_buffs.lua` checks
-    that `SpellReport` carries only its own engine's spells, and `tests/test_compat.lua` and
-    `tests/test_versions.lua` cover `rankUnreadable` and the per-owner event failures. No test
-    loads two real hosts together yet. That is #107's coexistence smoke (planned: Buffy and the
-    matching standalone in one client), so until it lands a change to shared `lib.API` state
-    needs Buffy and a standalone checked together by hand.
+  - **Coverage:** per part with synthetic hosts (`tests/test_engine_buffs.lua` for
+    `SpellReport`'s filter, `tests/test_compat.lua` and `tests/test_versions.lua` for
+    `rankUnreadable` and the per-owner event failures), and with two real hosts in the host CI's
+    coexistence smoke (`tests/coexist.lua`, below): Buffy and each matching standalone in one
+    client, both load orders, checking the shared record, each report's filter and each owner's
+    event failures.
 - **Version bumps:** raise the one `MINOR` in `LibGroupBuffs.lua` whenever behaviour changes, in
   the same PR, so an older embedded copy loses to a newer one, and tag the merge `r<MINOR>` for
   consumers to pin. `LibStub:NewLibrary` returns nil when an equal or newer copy already loaded.
@@ -756,6 +756,37 @@ LUA=".../lua.exe" LUAC=".../luac.exe" LIBGLASS=<host's LibGlass pin> WOWTESTKIT=
 
 It is offline only: the private probe tests are skipped (and listed), and the pilot's in-game
 check stays manual.
+
+**The coexistence smoke.** Each standalone's leg (Priestly, Magely, Wildly) then runs
+`tests/coexist.sh`: the standalone and Buffy, at their manifest commits, in **one** mock client,
+the way a player running both has them. The standalone keeps the library tag its `.pkgmeta` pins,
+loaded from `tests/fixtures/LibGroupBuffs-<tag>.lua`, and Buffy carries the candidate, so the
+client runs mixed copies. Both load orders run, each in its own process from the standalone's
+root (its kit, its stub, plus Buffy's globals): in `standalone-first` the standalone's instance,
+engine and UI object are made by the old copy before the candidate upgrades them, and in
+`buffy-first` both register through the candidate. The frames are built at `PLAYER_LOGIN`, after
+every addon has loaded, so by the newest copy, as in the client; a window an older copy built
+is `tests/test_ui_window.lua`'s case. `tests/coexist.lua` checks:
+- one library: the newest copy runs, both instances are the ones in `lib.instances`, and both
+  see one `lib.API`;
+- materials: Buffy's own, the standalone's the library default, two windows, and which material's
+  `Apply` drew each main panel (both hosts use the Clean preset, so textures can't tell);
+- `lib.API`'s shared state: each owner's event failures, one `rankUnreadable` record both
+  reports name and both drop, and a foreign spell neither report names;
+- the windows: one's preview, minimize and close leave the other's rows alone; the standalone's
+  preview over its minimized window shows it whole and gives the minimized layout back; a
+  minimize asked in combat lands after combat without touching a protected frame.
+
+There is no base to compare with: every check must pass. It reads each host's one test seam
+(`Buffy.ui`, `.engine`, `.GB`, `.Material()`; `<Host>._test.ui`, `._test.engine`, `<Host>.GB`)
+and stops naming the field when a host renames it. **Bumping a standalone to a new library tag
+needs that tag's fixture first** (the release's step 4); without it the leg fails as an
+infrastructure error. Locally:
+
+```bash
+LUA=".../lua.exe" LIBGLASS=<standalone's LibGlass pin> WOWTESTKIT=<standalone's kit pin> \
+  BUFFY_LIBGLASS=<Buffy's LibGlass pin> bash tests/coexist.sh Priestly <standalone> <Buffy> . <out dir>
+```
 
 ## Workflow
 
