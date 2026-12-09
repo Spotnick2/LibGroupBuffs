@@ -700,6 +700,36 @@ pwsh ..\Priestly\tests\run.ps1        # the widest coverage
 Priestly's first line names the library revision it ran against. `pwsh ..\Buffy\Tools\deploy.ps1`
 puts the same working copy into the game for the pilot's in-game check.
 
+### The host CI (`.github/workflows/hosts.yml`, #107)
+
+Every PR and push also runs the four real hosts' suites against the candidate. The hosts are
+listed in `tests/consumers.txt`, each at one reviewed commit (`name repo commit classes`). Bumping a
+host is a one-line PR here; Buffy #89 (the family manifest) reads that file, so keep its format.
+`tests/test_consumers.lua` requires exactly Buffy, Priestly, Magely and Wildly.
+
+Each leg checks the host out at its commit, fetches LibGlass and the kit with **the host's own**
+`fetch_external.sh` and `fetch_kit.sh` (its pins, never this repo's), and runs every host
+`tests/test_*.lua` twice through `tests/hosts.sh`: against the candidate (a PR's merge commit) and
+against the library's base. Only `LIBGROUPBUFFS` differs. `tests/hosts_compare.lua` gives each
+file one outcome from its exit status and last line (PASS, SKIP, ASSERT or BROKEN) and fails the
+leg only on what the candidate made worse:
+- a BROKEN file;
+- a skip where the base completed;
+- a failure the base did not have, or that occurs more often than on the base;
+- assertions failing over a broken base.
+
+Failures already on the base are reported as baseline, not blocking. Today that is
+`test_config_seam.lua` in Priestly, Magely and Wildly: the build-watch tests r40 retired.
+`tests/test_hosts_compare.lua` covers every case. The same run locally, from Git Bash:
+
+```bash
+LUA=".../lua.exe" LUAC=".../luac.exe" LIBGLASS=<host's LibGlass pin> WOWTESTKIT=<host's kit pin> \
+  bash tests/hosts.sh Priestly <host checkout> . <base library worktree> <out dir>
+```
+
+It is offline only: the private probe tests are skipped (and listed), and the pilot's in-game
+check stays manual.
+
 ## Workflow
 
 Issues and pull requests, same as the addons: open an issue, branch, PR referencing it, review
