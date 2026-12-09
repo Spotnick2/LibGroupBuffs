@@ -22,6 +22,12 @@ host's diagnostics.
 
 - `ui:IsMinimized()` reports the requested, session-only state. It defaults to
   false on a new UI instance; no SavedVariables are read or written for it.
+- A preview (`ui:SetPreview(5 | 8)`, r41) always shows the full window, so
+  `IsMinimized()` answers false while it is on. The player's minimized state is
+  kept underneath: changing the preview's size never touches it, a
+  `SetMinimized` or `ToggleMinimized` during the preview changes only it (no
+  rebuild, no `onMinimizeDeferred`), and the first rebuild after
+  `SetPreview(nil)` applies it again.
 - `ui:SetMinimized(bool)` and `ui:ToggleMinimized()` return false if disabled or
   combat defers the layout. During combat, only the requested state changes; the
   latest request is applied by the normal `OnCombatEnd` rebuild. An optional

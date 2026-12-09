@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 40
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 41
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -4617,25 +4617,37 @@ end
 
 -- Requested state, like IsVisible: the actual protected layout may lag until
 -- combat ends. Open/refresh never clear this preference; Close never reopens it.
+-- A preview always requests the full layout (#106): the player asked to see
+-- the sample raid, and a minimized one would show only its header, with both
+-- header controls hidden. The live preference (self.minimized) stays as it was
+-- underneath and is requested again once the preview ends.
 function Methods:IsMinimized()
-    return self.host.minimizable == true and self.minimized == true
+    return self.host.minimizable == true and self.minimized == true and self.previewGroups == nil
 end
 
+-- During a preview this changes only the live preference: the preview keeps
+-- its full layout, and the request applies when it ends. So nothing is
+-- rebuilt now, and a combat request is not reported as applying at the
+-- fight's end, which it would not.
 function Methods:SetMinimized(minimized)
     if not self.host.minimizable then return false end
     minimized = minimized and true or false
     local changed = self.minimized ~= minimized
     self.minimized = minimized
+    local preview = self.previewGroups ~= nil
     if InCombatLockdown() then
-        if changed and self.visible then Call(self.host.onMinimizeDeferred, self, minimized) end
+        if changed and self.visible and not preview then
+            Call(self.host.onMinimizeDeferred, self, minimized)
+        end
         return false
     end
-    if self.visible then self:Update() end
+    if self.visible and not preview then self:Update() end
     return true
 end
 
+-- Toggles the live preference, which IsMinimized hides during a preview.
 function Methods:ToggleMinimized()
-    return self:SetMinimized(not self:IsMinimized())
+    return self:SetMinimized(self.minimized ~= true)
 end
 
 function Methods:MinimizeButtonHover(btn, over)

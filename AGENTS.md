@@ -173,6 +173,10 @@ and the like name those sections.
     a queued close, or writes a hidden visibility preference. Routine opens and refreshes
     retain the preference. Restore rebuilds the current roster. The rows, footer and
     popover are hidden only outside combat, leaving the header and `+` control.
+    **A preview requests the full layout (r41, #106):** `IsMinimized` answers false
+    while `previewGroups` is set, and `self.minimized`, the live preference, is
+    never written by a preview. A request during one only stores it: no rebuild,
+    no `onMinimizeDeferred`. The first rebuild after `SetPreview(nil)` applies it.
     Companion hosts must honor `IsMinimized()` in `onLayout` before opting in; existing
     visibility/tick contracts remain unchanged. Header position is normalized to a top
     anchor on layout transitions and minimized drag saves, so resizing preserves it.
