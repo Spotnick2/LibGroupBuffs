@@ -532,6 +532,33 @@ and the like name those sections.
   changes capability detection for every other addon on the machine.
 - **No addon-specific behaviour.** Anything that differs between Priestly, Wildly and Magely
   belongs in the addon or behind a host callback, not in a branch here.
+- **Class rules live in Buffy's `Family/`, never here** (the family's decision record,
+  [Buffy `docs/FAMILY.md`](https://github.com/Spotnick2/Buffy/blob/main/docs/FAMILY.md), Buffy #85).
+  - **This library owns:** the compat API, aura reads, the buff engine, secure click mapping, the
+    window, popovers, preview, the visibility controller and settings write mechanics.
+  - **It never knows:** a class's buff rules or an addon's saved data. Buff definitions, defaults,
+    targeting, instance lists, reagents and spec appearance are written once in Buffy's `Family/`
+    and copied byte for byte into each standalone at a pinned Buffy commit. Class tokens appear
+    here only to draw the roster (a pet's icon from its owner, the preview's members).
+  - **The one exception is the assignment slot table** (`SLOTS`, `lib.ASSIGN_SLOTS`): protocol
+    data, identical in every copy (see `Assign` below). A standalone Priestly has to draw and edit
+    a mage's slot even though it has no Mage recipe, so the table stays here and never moves into
+    a recipe, where each host could end up with its own set of valid slots.
+  - **No class code moves in here** just because the four hosts duplicate it: the library stays
+    class-agnostic.
+- **`lib.API`'s shared state is this library's to keep correct.** Each addon gets its own `Family/`
+  recipes (separate closures, even at different revisions), but every installed host shares one
+  LibStub copy. So `lib.API` and what it records are shared by Buffy and a standalone loaded
+  together: `API.rankUnreadable` (keyed by spell name, written by whichever engine refreshes),
+  `API.eventFailures` and `API.eventFailuresByOwner`. Recipes look API functions up at call time.
+  - **Keep the state correct for two hosts at once:** for example, `Engine:SpellReport` reports
+    only its own engine's spells from `rankUnreadable`.
+  - **Coverage today is per part, with synthetic hosts:** `tests/test_engine_buffs.lua` checks
+    that `SpellReport` carries only its own engine's spells, and `tests/test_compat.lua` and
+    `tests/test_versions.lua` cover `rankUnreadable` and the per-owner event failures. No test
+    loads two real hosts together yet. That is #107's coexistence smoke (planned: Buffy and the
+    matching standalone in one client), so until it lands a change to shared `lib.API` state
+    needs Buffy and a standalone checked together by hand.
 - **Version bumps:** raise the one `MINOR` in `LibGroupBuffs.lua` whenever behaviour changes, in
   the same PR, so an older embedded copy loses to a newer one, and tag the merge `r<MINOR>` for
   consumers to pin. `LibStub:NewLibrary` returns nil when an equal or newer copy already loaded.
