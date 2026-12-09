@@ -536,9 +536,14 @@ and the like name those sections.
   [Buffy `docs/FAMILY.md`](https://github.com/Spotnick2/Buffy/blob/main/docs/FAMILY.md), Buffy #85).
   - **This library owns:** the compat API, aura reads, the buff engine, secure click mapping, the
     window, popovers, preview, the visibility controller and settings write mechanics.
-  - **It never knows:** a class, a spell list or an addon's saved data. Buff definitions, defaults,
+  - **It never knows:** a class's buff rules or an addon's saved data. Buff definitions, defaults,
     targeting, instance lists, reagents and spec appearance are written once in Buffy's `Family/`
-    and copied byte for byte into each standalone at a pinned Buffy commit.
+    and copied byte for byte into each standalone at a pinned Buffy commit. Class tokens appear
+    here only to draw the roster (a pet's icon from its owner, the preview's members).
+  - **The one exception is the assignment slot table** (`SLOTS`, `lib.ASSIGN_SLOTS`): protocol
+    data, identical in every copy (see `Assign` below). A standalone Priestly has to draw and edit
+    a mage's slot even though it has no Mage recipe, so the table stays here and never moves into
+    a recipe, where each host could end up with its own set of valid slots.
   - **No class code moves in here** just because the four hosts duplicate it: the library stays
     class-agnostic.
 - **`lib.API`'s shared state is this library's to keep correct.** Each addon gets its own `Family/`
