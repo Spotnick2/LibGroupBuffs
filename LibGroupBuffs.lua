@@ -4865,7 +4865,9 @@ end
 -- when combat ends.
 -- The layout this copy draws. Bumped whenever the geometry changes, which is
 -- what tells an older copy's window apart from one this copy built.
-local LAYOUT = 3
+-- 4 (r42, #114): the title's right edge follows the preview (TitleRight), so
+-- an r41 window already in a preview takes it on its first rebuild.
+local LAYOUT = 4
 
 -- Bring a window an older copy built up to this one's layout.
 --
