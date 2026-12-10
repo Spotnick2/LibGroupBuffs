@@ -177,6 +177,11 @@ and the like name those sections.
     while `previewGroups` is set, and `self.minimized`, the live preference, is
     never written by a preview. A request during one only stores it: no rebuild,
     no `onMinimizeDeferred`. The first rebuild after `SetPreview(nil)` applies it.
+    **The preview's title takes the hidden buttons' room (r42, #114):** a
+    minimizable window's title is bounded on the right, leaving room for the close
+    and minimize buttons. `SetPreview` hides both and moves that edge to the
+    window's (`TitleRight`), so "<title> [Test]" stays on one line; leaving the
+    preview gives the room back.
     Companion hosts must honor `IsMinimized()` in `onLayout` before opting in; existing
     visibility/tick contracts remain unchanged. Header position is normalized to a top
     anchor on layout transitions and minimized drag saves, so resizing preserves it.

@@ -27,7 +27,8 @@ host's diagnostics.
   kept underneath: changing the preview's size never touches it, a
   `SetMinimized` or `ToggleMinimized` during the preview changes only it (no
   rebuild, no `onMinimizeDeferred`), and the first rebuild after
-  `SetPreview(nil)` applies it again.
+  `SetPreview(nil)` applies it again. Its title, "<title> [Test]", uses the room
+  the hidden close and minimize buttons leave, so it stays on one line (r42).
 - `ui:SetMinimized(bool)` and `ui:ToggleMinimized()` return false if disabled or
   combat defers the layout. During combat, only the requested state changes; the
   latest request is applied by the normal `OnCombatEnd` rebuild. An optional

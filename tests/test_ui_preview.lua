@@ -190,4 +190,45 @@ do -- A window the player closed stays closed, and minimized, after the preview.
     assertLiveMinimized(h, "reopened after the preview")
 end
 
+-- #114: on a minimizable window the title's RIGHT anchor leaves room for the
+-- close and minimize buttons. The preview hides both, so it gives the room
+-- back, or "<title> [Test]" wraps at the narrower width. Leaving the preview
+-- takes it again, in whichever order the preview is entered and left.
+local function titleRight(u)
+    for i = 1, u.main.title:GetNumPoints() do
+        local point, rel, relPoint, x = u.main.title:GetPoint(i)
+        if point == "RIGHT" then
+            H.check(rel == u.main and relPoint == "RIGHT", "the title's right edge is on the window's")
+            return x
+        end
+    end
+end
+do
+    local h = H.PriestUI({ minimizable = true })
+    h.engine:RefreshSpells()
+    local u = h.ui
+    u:Update()
+    local live = titleRight(u)
+    H.check(live ~= nil and live < -6, "a minimizable window's title leaves room for its buttons: " .. tostring(live))
+    H.eq(u:SetPreview(5), true, "preview on")
+    u:Update()
+    H.check(u.main.title:GetText():find("[Test]", 1, true) ~= nil, "the preview's title says so")
+    H.eq(titleRight(u), -6, "the preview's title takes the buttons' room")
+    u:SetPreview(8); u:Update()
+    H.eq(titleRight(u), -6, "and keeps it at the other size")
+    H.eq(u:SetPreview(nil), true, "preview off")
+    u:Update()
+    H.eq(titleRight(u), live, "leaving the preview gives the buttons their room back")
+    H.check(u.main.closeBtn:IsShown() and u.main.minimizeBtn:IsShown(), "with both buttons shown")
+
+    -- A window that is never minimizable has no right edge to move.
+    local plain = H.PriestUI({})
+    plain.engine:RefreshSpells()
+    plain.ui:Update()
+    H.eq(titleRight(plain.ui), nil, "a plain window's title has no right anchor")
+    plain.ui:SetPreview(5); plain.ui:Update()
+    H.eq(titleRight(plain.ui), nil, "nor in its preview")
+    plain.ui:SetPreview(nil)
+end
+
 H.done("ui preview")

@@ -1463,6 +1463,37 @@ H.runScript(heldButton, "OnClick")
 H.check(not minHost.ui:IsMinimized(), "existing handler dispatches restore after upgrade")
 H.eq(minMain.minimizeBtn, heldButton, "no duplicate control after upgrade")
 
+-- #114: an r41 window already in a preview takes this copy's title edge on
+-- its first rebuild after the upgrade. r41 bounded the title for the hidden
+-- buttons' room; re-asking the same preview size changes nothing, so only the
+-- layout adoption (LAYOUT) moves it. r41's fixture is the frozen release.
+local R41 = Fixtures(41, { "LibGroupBuffs.lua" })
+freshLibStub()
+load(R41, "r41")
+WoW.reset()
+H.TeachSpells({ "FORT_SINGLE" })
+H.Party3()
+local pvHost = H.PriestUI({ minimizable = true })
+pvHost.engine:RefreshSpells()
+pvHost.ui:Update()
+H.eq(pvHost.ui:SetPreview(5), true, "r41 opens a preview")
+pvHost.ui:Update()
+local function pvTitleRight()
+    for i = 1, pvHost.ui.main.title:GetNumPoints() do
+        local point, _, _, x = pvHost.ui.main.title:GetPoint(i)
+        if point == "RIGHT" then return x end
+    end
+end
+local r41Inset = pvTitleRight()
+H.check(r41Inset ~= nil and r41Inset < -6, "r41's preview title keeps the buttons' room: " .. tostring(r41Inset))
+load(CURRENT_FILES, "current")
+H.eq(pvHost.ui:SetPreview(5), true, "the same preview asked again on the current copy")
+H.check(pcall(pvHost.ui.Update, pvHost.ui), "the first rebuild on the current copy")
+H.eq(pvTitleRight(), -6, "the preview's title takes the hidden buttons' room after the upgrade")
+H.eq(pvHost.ui:SetPreview(nil), true, "and leaving the preview")
+pvHost.ui:Update()
+H.eq(pvTitleRight(), r41Inset, "gives the buttons their room back")
+
 ------------------------------------------------------------
 -- A window an older copy drew takes this client's font (#84)
 --
