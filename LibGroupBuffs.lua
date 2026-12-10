@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 41
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 42
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -3382,6 +3382,17 @@ local function StylePopHeader(pop)
     pop.hdrTxt:SetPoint("TOP",   pop,         "TOP",   0, -8)
 end
 
+-- The title's right edge, on a minimizable window, which bounds it there: it
+-- leaves room for the close and minimize buttons. A preview hides both
+-- (SetPreview), so it gives their room back, or "<title> [Test]" wraps onto a
+-- second line at the narrower width (#114). Its own function because the
+-- preview moves it without the rest of the header.
+local function TitleRight(main)
+    if not main._ui.host.minimizable then return end
+    local inset = main._ui.previewGroups and 6 or (2 * (HDR_H - 12) + 14)
+    main.title:SetPoint("RIGHT", main, "RIGHT", -inset, 0)
+end
+
 -- This version's header, on a window built a moment ago or by an older copy.
 -- Same rules as StyleRow: idempotent, and the tile only if there is not one.
 local function StyleHeader(main)
@@ -3406,10 +3417,10 @@ local function StyleHeader(main)
     main.version:ClearAllPoints()
     main.version:SetPoint("LEFT", main.title, "RIGHT", 3, -1)
     if main._ui.host.minimizable then
-        -- Reserve both controls' space. The version remains in host diagnostics.
+        -- The version remains in host diagnostics.
         main.version:Hide()
-        main.title:SetPoint("RIGHT", main, "RIGHT", -(2 * (HDR_H - 12) + 14), 0)
     end
+    TitleRight(main)
 end
 
 -- Build the frames, once. Refused in combat: secure buttons cannot be created
@@ -4181,6 +4192,7 @@ function Methods:SetPreview(groupCount)
                 if groupCount then control:Hide() else control:Show() end
             end
         end
+        TitleRight(self.main)
     end
     self.hintRow = nil
     return true
