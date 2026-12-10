@@ -17,4 +17,4 @@
 Buffy      Spotnick2/Buffy      088ac550b4bc649f8f1d54c808b244ad62b2da19   PRIEST DRUID MAGE
 Priestly   Spotnick2/priestly   4e299cffd19776cb4babcfaa73e57b8c5f8150d7   PRIEST
 Magely     Spotnick2/Magely     7409895ced6b6aca41cc15b644b7109ac5e8296a   MAGE
-Wildly     Spotnick2/Wildly     c29f92a717c350a6b635004ecaddff982cf5bd9e   DRUID
+Wildly     Spotnick2/Wildly     b53b5b7e1f7ff0f703c01c687af3b202e0a7d992   DRUID
