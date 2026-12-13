@@ -157,6 +157,27 @@ st = E:GroupStat(members(), fort)
 H.check(st.allHave, "everyone else buffed: the row is complete")
 H.eq(E:PickRaidTarget(members(), fort, st), nil, "and the raid-wide click goes quiet")
 H.eq(E:PickRaidTarget(members(), fort), nil, "without st too")
+-- #121: the two uncovered members hold only the single form, so the click
+-- made now may offer the group form, at one of them, never the covered one.
+H.eq(E:PickRaidTarget(members(), fort, st, true), "party2",
+    "the upgrade offers the group form at an uncovered single-form member")
+H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "without st too")
+-- A GroupStat taken while the reads were closed vouches only for what was
+-- remembered: handed in after they reopen, its single forms do not count,
+-- though the group-name read now says the group form is absent.
+st = E:GroupStat(members(), fort)            -- live: the singles are cached
+H.secrecy(true)
+st = E:GroupStat(members(), fort)
+H.eq(st.byUnit.party2.basis, "remembered", "a closed read remembers the single form")
+H.secrecy(false)
+H.eq(E:PickRaidTarget(members(), fort, st, true), nil, "a remembered single form withholds the upgrade")
+H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "a live read offers it")
+-- Everyone covered: still nobody, upgrade or not.
+fort = setup()
+for _, u in ipairs({ "player", "party1", "party2" }) do
+    WoW.SetAura(u, "Warchief's Blessing", 7200, 5000, WARCHIEF)
+end
+H.eq(E:PickRaidTarget(members(), fort, nil, true), nil, "all covered: the upgrade offers nothing")
 
 -- Without coveredBy nothing changes: the covered member is picked as before.
 fort = setup()

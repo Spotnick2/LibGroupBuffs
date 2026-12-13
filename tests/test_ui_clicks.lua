@@ -578,6 +578,91 @@ H.check(fortRows[1]:GetAttribute("spell2") ~= nil,
     "the single-target click still works on a fully buffed raid")
 
 ------------------------------------------------------------
+-- #121: a roster holding only the single form is offered the group form
+--
+-- Two 30-minute Fortitudes said "nothing to buff" on the Prayer row. Now the
+-- click made out of combat offers the Prayer, once: its target then holds the
+-- group form, which ends the offer on every row. The aim wired for combat
+-- keeps the missing-only rule, so a fight never inherits eight armed Prayers.
+------------------------------------------------------------
+
+local function allSingle()
+    for i = 1, 10 do
+        WoW.ClearAuras("raid" .. i)
+        WoW.SetAura("raid" .. i, H.NAME.FORT_SINGLE, 1800, 1700 - i * 10)
+    end
+end
+local function upgradeHint(r)
+    WoW.clearTooltip()
+    rh.ui:ShowClickHint(r)
+    return WoW.tooltipText()
+end
+
+allSingle()
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), nil,
+        "row " .. i .. ": the rebuild leaves an all-single roster's group click unwired")
+end
+H.check(upgradeHint(fortRows[1]):find("Prayer of Fortitude on group 1", 1, true) ~= nil,
+    "the hint offers the group form over the singles: " .. upgradeHint(fortRows[1]))
+
+-- In combat nothing re-picks: the unwired click casts nothing, on any row.
+WoW.inCombat = true
+for i, r in ipairs(fortRows) do
+    H.runScript(r, "PreClick", "LeftButton")
+    H.eq(r:GetAttribute("spell1"), nil, "row " .. i .. ": a combat click inherits no armed Prayer")
+end
+WoW.inCombat = false
+
+-- Out of combat the click offers it, aimed at a castable single holder.
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click casts the group form")
+local upTarget = fortRows[1]:GetAttribute("unit1")
+H.check(type(upTarget) == "string" and upTarget:match("^raid%d+$") ~= nil, "at a raid member: " .. tostring(upTarget))
+-- PostClick re-wires for combat with the missing-only rule.
+H.runScript(fortRows[1], "PostClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "PostClick leaves the combat aim unwired")
+
+-- The cast lands on its target (a real Prayer reaches more; one is enough):
+-- the second row's click, before any refresh, casts nothing.
+WoW.ClearAuras(upTarget)
+WoW.SetAura(upTarget, H.NAME.FORT_GROUP, 3600, 3600)
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "one group holder ends the offer on every row")
+H.check(upgradeHint(fortRows[2]):find("nothing to buff", 1, true) ~= nil,
+    "and the hint says so: " .. upgradeHint(fortRows[2]))
+
+-- Missing still comes first, whoever holds the group form, and wherever in
+-- the roster: here the group holder comes before the missing member.
+allSingle()
+WoW.ClearAuras("raid2")
+WoW.SetAura("raid2", H.NAME.FORT_GROUP, 3600, 3600)
+WoW.ClearAuras("raid9")
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a missing member arms it beside a group holder")
+H.eq(fortRows[2]:GetAttribute("unit1"), "raid9", "aimed at them")
+
+-- A member wearing both forms counts as a group holder.
+allSingle()
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 3600)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a member with both forms withholds the offer")
+
+-- Only a live read counts: a single form remembered from before the reads
+-- closed withholds it.
+allSingle()
+rh.ui:Update()
+WoW.secret, WoW.auraReadsThrow = true, true
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a remembered single form withholds the offer")
+WoW.secret, WoW.auraReadsThrow = false, false
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "and a live read offers it again")
+for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
+
+------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly
 --
 -- Nothing on this client is known to be party-only, but the day one exists,

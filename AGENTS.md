@@ -331,6 +331,15 @@ and the like name those sections.
   eight reagents on one cast (#19); `PickTarget` still always answers with somebody, which is right
   for a cheap single-target top-up and wrong for this. Refreshing a raid-wide buff early is
   deliberately not offered.
+  **One exception, the upgrade (r43, #121):** `PickRaidTarget(members, def, st, upgrade)` with
+  `upgrade` also arms when every castable, uncovered member who has the buff holds only its
+  **single** form (a live read naming `def.sngl`, and a read of `def.grp` alone saying it is not
+  there). One group-form holder, a remembered read or an unrecognised name withholds it; a missing
+  member arms it first, as before. After one cast its target holds the group form, so the offer ends
+  on every row: one reagent at most. Only the out-of-combat left `PreClick` and the hint that
+  describes it pass `upgrade`. The rebuild and `PostClick` wire the combat aim with the missing-only
+  rule, so an all-single roster enters a fight with the row unwired, never eight armed Prayers.
+  A host that shows a solo row offers it to a solo player over their own single form too.
 - **`def.coveredBy`** (r38, #95) — spell IDs of stronger auras the client refuses to cast this
   buff over ("A more powerful spell is already active": Might of Stormwind / Warchief's
   Blessing on Fortitude). Host data, like the def's own IDs. `RefreshSpells` resolves them to

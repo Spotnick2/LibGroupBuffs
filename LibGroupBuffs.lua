@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 42
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 43
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -2267,8 +2267,29 @@ end
 -- Refreshing early is deliberately NOT offered here. It costs a reagent and
 -- buys little on an hour-long buff; a member who needs topping up individually
 -- is what the single-target click and the popover are for.
-function Methods:PickRaidTarget(members, def, st)
-    local anyMissing = false
+--
+-- One exception, the upgrade (r43, #121), only when `upgrade` is true: when
+-- every castable member who has the buff has it through its SINGLE form, the
+-- group form is offered. Two 30-minute Fortitudes become one 60-minute Prayer
+-- at one reagent, and the window used to say "nothing to buff". After that
+-- cast its target holds the group form, which ends the offer on every row, so
+-- one candle is the most it spends. Hence ALL rather than ANY: one member the
+-- cast cannot reach or change (out of range, a refusal) would otherwise keep
+-- eight rows armed at a candle a click. Missing members still arm the click
+-- first, whatever anyone else holds.
+--
+-- Only a pick for a click happening now, out of combat, passes `upgrade`:
+-- RowPreClick's left click and the hint that describes it. The aim the rebuild
+-- and PostClick wire is what a click in COMBAT casts, where PreClick cannot
+-- re-pick, so it keeps the missing-only rule: an all-single roster enters a
+-- fight with the row disarmed, as before, instead of eight armed Prayers.
+--
+-- Only live evidence counts toward it: a single form read this moment, and a
+-- read of the group name alone that says it is not there, so a member who
+-- somehow wears both counts as a group holder. Anything else seen on a member
+-- (the group form, a remembered read, a name not recognised) withholds it.
+function Methods:PickRaidTarget(members, def, st, upgrade)
+    local anyMissing, nSingle, groupSeen = false, 0, false
     for _, m in ipairs(members) do
         -- Only somebody we could actually CAST on counts as missing. An
         -- offline or dead member has no buff and cannot be given one, and
@@ -2278,18 +2299,28 @@ function Methods:PickRaidTarget(members, def, st)
         -- exists to stop.
         if self:IsValidTarget(m.unit) then
             local known = st and st.byUnit and st.byUnit[m.unit]
-            local state, cover
+            local state, spell, basis, cover
             if known and known.state then
-                state, cover = known.state, known.covered
+                state, spell, basis, cover = known.state, known.spell, known.basis, known.covered
             else
                 local _
-                _, _, state, _, _, cover = MemberState(self, m.unit, def)
+                _, _, state, spell, basis, cover = MemberState(self, m.unit, def)
             end
             -- A covered member cannot be given it either (#95).
-            if state == ST_MISSING and not cover then anyMissing = true break end
+            if not cover then
+                if state == ST_MISSING then anyMissing = true break end
+                if upgrade and state == ST_HAS then
+                    if basis == "live" and spell ~= nil and spell == def.sngl and def.grp
+                        and lib.API.ReadBuff(m.unit, { def.grp }, self.auraPass) == "NONE" then
+                        nSingle = nSingle + 1
+                    else
+                        groupSeen = true
+                    end
+                end
+            end
         end
     end
-    if not anyMissing then return nil end
+    if not anyMissing and not (upgrade and nSingle > 0 and not groupSeen) then return nil end
     return self:PickTarget(members, def, true, st)
 end
 
@@ -2461,7 +2492,7 @@ function Methods:GroupStat(members, def)
             -- are missing it.
             local refused = self:RefusalOf(m.unit, def, state)
             if refused then refusedN = refusedN + 1 end
-            byUnit[m.unit] = { rem = r, state = state, basis = basis,
+            byUnit[m.unit] = { rem = r, state = state, basis = basis, spell = spell,
                                covered = cover, coverRem = coverRem, refused = refused }
             if cover then
                 covered = covered + 1
@@ -4402,8 +4433,11 @@ end
 -- `useRefusals`: PreClick's out-of-combat pick skips members the client just
 -- refused the single form on (#97). The aim wired between clicks never does,
 -- since a click in combat uses it and combat forgets the refusals.
-local function PrimaryPick(engine, r, useRefusals)
-    if r._castMembers then return engine:PickRaidTarget(r._castMembers, r._def) end
+-- `upgrade`: the same two callers let a raid-wide row offer the group form
+-- over a roster holding only the single form (#121, PickRaidTarget). The aim
+-- wired between clicks never does, for the same reason.
+local function PrimaryPick(engine, r, useRefusals, upgrade)
+    if r._castMembers then return engine:PickRaidTarget(r._castMembers, r._def, nil, upgrade) end
     return engine:PickTarget(r._members, r._def, r._groupMode, nil, useRefusals)
 end
 
@@ -4436,7 +4470,7 @@ function Methods:ShowClickHint(row)
         if not spell or not row._members then return nil end
         local unit
         if which == 1 then
-            unit = PrimaryPick(engine, row, true)
+            unit = PrimaryPick(engine, row, true, true)
         else
             unit = engine:PickTarget(row._members, def, false, nil, true)
         end
@@ -4568,7 +4602,9 @@ function Methods:RowPreClick(r, button)
         -- row per subgroup, so it is offered eight times in a full raid; this
         -- re-picks at click time, finds nobody left missing after the first
         -- cast, and clears the spell. Clicks two through eight cast nothing.
-        local unit = PrimaryPick(engine, r, true)
+        -- It is also where an all-single roster is offered the group form
+        -- (#121): out of combat only, so never on the aim a fight inherits.
+        local unit = PrimaryPick(engine, r, true, true)
         r:SetAttribute("spell1", unit and r._primary or nil)
         if unit then r:SetAttribute("unit1", unit) end
     else
