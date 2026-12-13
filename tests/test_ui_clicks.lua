@@ -473,6 +473,10 @@ H.eq(ui:GroupLabel(nil), "this group", "a group label for nothing still reads")
 -- reagents in the bag. What changes is that the click goes quiet once nobody
 -- needs it, and that it is aimed across the ROSTER rather than inside one
 -- subgroup - so whichever row you click fixes everybody.
+--
+-- That quiet click is now the rule for a host that respects durations (#123,
+-- the host's buffDuration). This block and #121's run with it on; the default,
+-- at will, is #123's block below.
 ------------------------------------------------------------
 
 WoW.reset()
@@ -486,6 +490,8 @@ for i = 1, 10 do
 end
 local rh = H.PriestUI()
 rh.config.visible.shadow = false
+local respect = true
+rh.ui.host.buffDuration = function() return respect end
 rh.engine:RefreshSpells()
 rh.ui:Update()
 
@@ -661,6 +667,155 @@ WoW.secret, WoW.auraReadsThrow = false, false
 H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "and a live read offers it again")
 for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
+
+------------------------------------------------------------
+-- #123: at will by default, like PallyPower's auto button
+--
+-- With the host's buffDuration absent or false (PallyPower's "Buff Duration"
+-- option, off by default), the raid-wide left click always casts: wired for
+-- combat, re-picked at click time, and named by the hint. With it on, the
+-- rule above holds, plus a refresh at click time once a group form is under
+-- ten minutes (PallyPower's Greater Blessing cutoff) - never wired, since no
+-- rebuild runs when a timer crosses it.
+------------------------------------------------------------
+
+H.eq(lib.Engine.REFRESH_SEC, 600, "the refresh threshold is PallyPower's Greater Blessing one")
+H.check(not pcall(lib.UI.New, { engine = rh.engine, owner = "Priestly", buffDuration = true }),
+    "buffDuration must be a function, like every optional host callback")
+
+-- The default: everybody holds the group form for an hour, and the click
+-- still casts, on every row, for combat too.
+respect = false
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), H.NAME.FORT_GROUP,
+        "row " .. i .. ": at will, the rebuild wires the group cast over a fully buffed raid")
+    H.check(tostring(r:GetAttribute("unit1")):match("^raid%d+$") ~= nil,
+        "row " .. i .. ": at a raid member: " .. tostring(r:GetAttribute("unit1")))
+end
+local atWill = upgradeHint(fortRows[2])
+H.check(atWill:find("Prayer of Fortitude on group 2", 1, true) ~= nil, "the hint names the cast: " .. atWill)
+H.check(not atWill:find("nothing to buff", 1, true), "never \"nothing to buff\" over a click that casts: " .. atWill)
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click casts it again")
+H.runScript(fortRows[2], "PostClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "PostClick wires it for combat too")
+WoW.inCombat = true
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a combat click casts the wired group form")
+H.check(upgradeHint(fortRows[1]):find("Prayer of Fortitude on group 1", 1, true) ~= nil,
+    "and the combat hint, reading the wiring, says so: " .. upgradeHint(fortRows[1]))
+WoW.inCombat = false
+
+-- Who it aims at: the missing first, then the least time left.
+WoW.ClearAuras("raid7")
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid7", "at will, a missing member still comes first")
+WoW.SetAura("raid7", H.NAME.FORT_GROUP, 3600, 3600)
+WoW.ClearAuras("raid4")
+WoW.SetAura("raid4", H.NAME.FORT_GROUP, 3600, 900)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid4", "then the least time left")
+WoW.ClearAuras("raid4")
+WoW.SetAura("raid4", H.NAME.FORT_GROUP, 3600, 3600)
+
+-- The host turns the option on: the rebuild it asks for quiets the rows.
+-- The refresh below counts only members confirmed in range of the group
+-- spell; the mock answers unknown unless told.
+for i = 1, 10 do WoW.range["raid" .. i] = true end
+respect = true
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), nil, "row " .. i .. ": with the option on, a fully buffed raid's rows go quiet")
+end
+
+-- With it on, a group form under ten minutes is offered at click time.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 599)
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), nil, "row " .. i .. ": the rebuild never wires a refresh")
+end
+H.check(upgradeHint(fortRows[2]):find("Prayer of Fortitude on group 2", 1, true) ~= nil,
+    "the hint offers the refresh: " .. upgradeHint(fortRows[2]))
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click refreshes a group form under ten minutes")
+H.eq(fortRows[2]:GetAttribute("unit1"), "raid3", "aimed at the one running low")
+H.runScript(fortRows[2], "PostClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "PostClick leaves the combat aim unwired")
+
+-- Exactly ten minutes is not under.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 600)
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "600 s left is not under ten minutes")
+
+-- One the cast cannot reach does not keep every row armed.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 599)
+WoW.range.raid3 = false
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "a member out of range does not count toward the refresh")
+WoW.range.raid3 = true
+
+-- Under the reads' secrecy the time is remembered, not seen: no reagent on it.
+rh.ui:Update()
+WoW.secret, WoW.auraReadsThrow = true, true
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "a remembered time does not count toward the refresh")
+WoW.secret, WoW.auraReadsThrow = false, false
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a live one does")
+
+-- What counts is the GROUP form's time, the one the cast renews: a single
+-- form running out under a fresh group form arms nothing, on any row.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 60)
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 3600)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a fresh group form vetoes a short single form beside it")
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "on the other row too, before any rebuild")
+
+-- A single form alone, under ten minutes, counts with its own time (the
+-- others hold the group form, so the #121 upgrade cannot be what arms it).
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 60)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a short single form alone is refreshed")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid3", "at its holder")
+-- ...unless the group-name read is refused: no evidence, no reagent.
+local realRead = lib.API.ReadBuff
+lib.API.ReadBuff = function(unit, names, pass)
+    if #names == 1 and names[1] == H.NAME.FORT_GROUP then return "BLOCKED" end
+    return realRead(unit, names, pass)
+end
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a refused group-name read gives no evidence")
+lib.API.ReadBuff = realRead
+
+-- The hint follows the clock with the mouse resting on the row: nothing else
+-- tells it a group form just dropped under ten minutes.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 610)
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+WoW.clearTooltip()
+H.runScript(fortRows[1], "OnEnter")
+WoW.mouseOver[fortRows[1]] = true
+H.check(WoW.tooltipText():find("nothing to buff", 1, true) ~= nil,
+    "at 610 s the hint says nothing to buff: " .. WoW.tooltipText())
+WoW.time = WoW.time + 11
+rh.ui:RefreshTimers()
+H.check(WoW.tooltipText():find("Prayer of Fortitude on group 1", 1, true) ~= nil,
+    "at 599 s the tick redraws it with the cast: " .. WoW.tooltipText())
+WoW.mouseOver[fortRows[1]] = nil
+H.runScript(fortRows[1], "OnLeave")
+for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
+for i = 1, 10 do WoW.range["raid" .. i] = nil end
 
 ------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly

@@ -160,7 +160,7 @@ and the like name those sections.
   per buff, the per-member popover, drag handle, close button, reagent footer and ticker. Host
   seams: `owner`, `title`, `version`, `appearance()` (icon and colour overrides — Wildly's orange
   header, Magely's per-spec colours), `unknownClassIcon`, `footerItems()` (data, not frames), config
-  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`), position/visibility storage
+  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`, `buffDuration` (r44)), position/visibility storage
   (`getPos` returning `pos, whyNil`, `setPos`, `setVisible`), `onCloseDeferred(ui, manual)`, and `onLayout` /
   `onVisibility` / `onTick` / `onAppearance` for a companion pane such as Magely's cooldowns.
   Contracts:
@@ -326,20 +326,40 @@ and the like name those sections.
   Forever every group buff measured covers the whole raid, which is not what Vanilla or TBC did and
   not what a window drawing one row per subgroup assumes. Declared by the host, because the tooltip
   that says so is a localized string and the only alternative is to assume — silently wrong the day
-  a party-only group buff exists. For a raid-wide def, `Engine:PickRaidTarget` aims across the whole
-  roster and answers **nil once nobody needs it**, which is what stops eight subgroup rows spending
-  eight reagents on one cast (#19); `PickTarget` still always answers with somebody, which is right
-  for a cheap single-target top-up and wrong for this. Refreshing a raid-wide buff early is
-  deliberately not offered.
-  **One exception, the upgrade (r43, #121):** `PickRaidTarget(members, def, st, upgrade)` with
-  `upgrade` also arms when every castable, uncovered member who has the buff holds only its
-  **single** form (a live read naming `def.sngl`, and a read of `def.grp` alone saying it is not
-  there). One group-form holder, a remembered read or an unrecognised name withholds it; a missing
-  member arms it first, as before. After one cast its target holds the group form, so the offer ends
-  on every row: one reagent at most. Only the out-of-combat left `PreClick` and the hint that
-  describes it pass `upgrade`. The rebuild and `PostClick` wire the combat aim with the missing-only
-  rule, so an all-single roster enters a fight with the row unwired, never eight armed Prayers.
-  A host that shows a solo row offers it to a solo player over their own single form too.
+  a party-only group buff exists. A raid-wide def's left click aims across the whole roster
+  (`ui:RaidPick`), and **what it casts is the host's choice since r44 (#123, the owner: "just mimic
+  PallyPower")**: the UI host's optional `buffDuration()`, named after PallyPower's "Buff Duration"
+  option, with its polarity and its default.
+  - **Absent or false (the default): at will**, like PallyPower's auto button. The pick is
+    `PickTarget` (missing first, then the least time left, in range first, never a covered member;
+    the target may hold either form), so the click casts whenever anybody valid and uncovered
+    exists, a reagent a click. That includes the aim wired for combat (rebuild, `PostClick`) and
+    the hint, which names the cast. With nobody in range, `PickTarget`'s second pass still aims
+    and the cast fails, as the hint says. Every host on r44 gets this before it exposes the option,
+    an older host sharing the newest copy included.
+  - **True: only when somebody needs it.** `Engine:PickRaidTarget` answers **nil once nobody
+    needs it**, which is what stops eight subgroup rows spending eight reagents on one cast (#19).
+  - The option governs the raid-wide **left** click only. The right click always casts the least
+    time left, a group-only def's included (it casts the group spell). `RespectsDuration` reads it
+    at every pick: a host that changes it calls `ui:ScheduleRefresh()` for the wired aim.
+  **Two exceptions under the option, at click time only (`atClick`).** Only the out-of-combat left
+  `PreClick` and the hint that describes it pass it; the wired combat aim stays missing-only.
+  - **The refresh (r44, #123):** a castable, uncovered member whose group form has under
+    `REFRESH_SEC` (600 s, PallyPower's Greater Blessing cutoff; 240 s is its normal-blessing one)
+    left, confirmed `IN_RANGE` of `def.grp` (one out of reach would keep every row armed), on a
+    **live** read. It is the GROUP form's time that counts, the one the cast renews: a member with
+    both forms is judged on the group one, a single-only member on its own time, and a refused
+    group-name read counts for nothing. It is never wired, since no rebuild runs when a timer
+    crosses it; the hovered hint is redrawn on the half-second tick out of combat for that reason.
+  - **The upgrade (r43, #121):** `PickRaidTarget(members, def, st, atClick)` with
+    `atClick` also arms when every castable, uncovered member who has the buff holds only its
+    **single** form (a live read naming `def.sngl`, and a read of `def.grp` alone saying it is not
+    there). One group-form holder, a remembered read or an unrecognised name withholds it; a
+    missing member arms it first, as before. After one cast its target holds the group form, so the
+    offer ends on every row: one reagent at most. The rebuild and `PostClick` wire the combat aim
+    with the missing-only rule, so an all-single roster enters a fight with the row unwired, never
+    eight armed Prayers. A host that shows a solo row offers it to a solo player over their own
+    single form too.
 - **`def.coveredBy`** (r38, #95) — spell IDs of stronger auras the client refuses to cast this
   buff over ("A more powerful spell is already active": Might of Stormwind / Warchief's
   Blessing on Fortitude). Host data, like the def's own IDs. `RefreshSpells` resolves them to

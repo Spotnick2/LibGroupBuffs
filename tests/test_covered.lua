@@ -179,6 +179,22 @@ for _, u in ipairs({ "player", "party1", "party2" }) do
 end
 H.eq(E:PickRaidTarget(members(), fort, nil, true), nil, "all covered: the upgrade offers nothing")
 
+-- #123: a covered member's own group form running low is no refresh either:
+-- the recast would be refused on them.
+fort = setup()
+WoW.range.player, WoW.range.party1, WoW.range.party2 = true, true, true
+WoW.SetAura("player", "Warchief's Blessing", 7200, 5000, WARCHIEF)
+WoW.SetAura("player", H.NAME.FORT_GROUP, 3600, 100)
+WoW.SetAura("party1", H.NAME.FORT_GROUP, 3600, 3600)
+WoW.SetAura("party2", H.NAME.FORT_GROUP, 3600, 3600)
+H.eq(E:PickRaidTarget(members(), fort, nil, true), nil, "a covered member's short group form is no refresh")
+WoW.ClearAuras("party2")
+WoW.SetAura("party2", H.NAME.FORT_GROUP, 3600, 100)
+H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "an uncovered one's is")
+-- The mock answers range as unknown when not told: unconfirmed is not in range.
+WoW.range.party2 = nil
+H.eq(E:PickRaidTarget(members(), fort, nil, true), nil, "a range nobody can confirm is no refresh")
+
 -- Without coveredBy nothing changes: the covered member is picked as before.
 fort = setup()
 fort.coveredBy = nil
