@@ -578,12 +578,16 @@ H.check(fortRows[1]:GetAttribute("spell2") ~= nil,
     "the single-target click still works on a fully buffed raid")
 
 ------------------------------------------------------------
--- #121: a roster holding only the single form is offered the group form
+-- #121: a roster holding only the single form is offered the group form,
+-- when the group form lasts longer
 --
--- Two 30-minute Fortitudes said "nothing to buff" on the Prayer row. Now the
--- click made out of combat offers the Prayer, once: its target then holds the
--- group form, which ends the offer on every row. The aim wired for combat
--- keeps the missing-only rule, so a fight never inherits eight armed Prayers.
+-- On Forever that is Shadow Protection alone (10 minutes single, 20 for the
+-- Prayer); every other family buff lasts an hour in both forms, where the
+-- upgrade would spend a reagent for nothing. The def declares grpDuration;
+-- here the Fortitude def stands in, with 7200 over its 3600. The click made
+-- out of combat offers the Prayer, once: its target then holds the group
+-- form, which ends the offer on every row. The aim wired for combat keeps the
+-- missing-only rule, so a fight never inherits eight armed Prayers.
 ------------------------------------------------------------
 
 local function allSingle()
@@ -598,7 +602,21 @@ local function upgradeHint(r)
     return WoW.tooltipText()
 end
 
+-- Equal durations, as on every buff but Shadow Protection: a single-form
+-- holder is buffed, and the click offers nothing.
 allSingle()
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "no grpDuration: an all-single roster is buffed, no upgrade")
+H.check(upgradeHint(fortRows[1]):find("nothing to buff", 1, true) ~= nil,
+    "and the hint says so: " .. upgradeHint(fortRows[1]))
+rh.def("fort").grpDuration = 3600
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a group form that lasts as long is no upgrade either")
+
+-- The group form lasts longer: the upgrade applies.
+rh.def("fort").grpDuration = 7200
 rh.ui:Update()
 fortRows = rowsFor(rh.ui, "fort")
 for i, r in ipairs(fortRows) do
@@ -661,6 +679,7 @@ WoW.secret, WoW.auraReadsThrow = false, false
 H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "and a live read offers it again")
 for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
+rh.def("fort").grpDuration = nil
 
 ------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly
