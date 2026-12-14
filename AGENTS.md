@@ -339,6 +339,14 @@ and the like name those sections.
     an older host sharing the newest copy included.
   - **True: only when somebody needs it.** `Engine:PickRaidTarget` answers **nil once nobody
     needs it**, which is what stops eight subgroup rows spending eight reagents on one cast (#19).
+  - **Solo, the left click is the single form** (r44, #123): `Engine:ClickSpells(def, solo)`
+    answers the single form for both clicks when `solo` and the def has both forms, unless
+    `GroupOutlasts(def)`. On one person the group form is the same buff for a reagent and twice
+    the mana. The rebuild decides `ui.soloLayout = GetNumGroupMembers() == 0` once (GatherGroups'
+    own test) and passes it everywhere the spell is chosen: the rows, the popover, its `PostClick`
+    and its range dot. Such a row is an ordinary single-target row (no `_castMembers`). A host
+    calling `ClickSpells(def)` gets the answer it always had. The end of a live rebuild redraws the
+    hint under the mouse, since joining a group turns the click back into the group form.
   - The option governs the raid-wide **left** click only. The right click always casts the least
     time left, a group-only def's included (it casts the group spell). `RespectsDuration` reads it
     at every pick: a host that changes it calls `ui:ScheduleRefresh()` for the wired aim.

@@ -837,6 +837,92 @@ for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FO
 for i = 1, 10 do WoW.range["raid" .. i] = nil end
 
 ------------------------------------------------------------
+-- #123: solo, the left click casts the single form
+--
+-- On one person the group form is the same buff for a candle and twice the
+-- mana (the two forms last an hour each on Forever), and at will that was
+-- every solo click on 03641e1. Unless the group form lasts longer (Shadow
+-- Protection's 20 minutes over 10: GroupOutlasts). The rows, the popover, its
+-- PostClick and its range dot agree, decided once per rebuild.
+------------------------------------------------------------
+
+WoW.reset()
+H.TeachSpells({ "FORT_SINGLE", "FORT_GROUP" })
+local sh = H.PriestUI()
+sh.config.visible.shadow = false
+sh.config.showSolo = true
+sh.engine:RefreshSpells()
+WoW.SetUnit("player", { name = "Karuzo Elegia", guid = "P0", class = "PRIEST" })
+WoW.groupMembers = 0
+sh.ui:Update()
+local solo = rowsFor(sh.ui, "fort")[1]
+H.check(solo ~= nil, "solo, the window draws the Fortitude row")
+H.eq(sh.ui.soloLayout, true, "the rebuild knows it is solo")
+H.eq(solo._primary, H.NAME.FORT_SINGLE, "solo, the left click is the single form")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and the button is wired with it")
+H.eq(solo:GetAttribute("unit1"), "player", "on the player")
+H.eq(solo._castMembers, nil, "as an ordinary single-target row")
+H.eq(sh.engine:ClickSpells(sh.def("fort")), H.NAME.FORT_GROUP,
+    "a host asking with one argument gets the answer it always had")
+
+local function soloHint(r)
+    WoW.clearTooltip()
+    sh.ui:ShowClickHint(r)
+    return WoW.tooltipText()
+end
+local sTip = soloHint(solo)
+H.check(sTip:find("Power Word: Fortitude on Karuzo", 1, true) ~= nil, "the hint names the single form on you: " .. sTip)
+H.check(not sTip:find("Prayer", 1, true), "and never the Prayer, title included: " .. sTip)
+
+H.runScript(solo, "PreClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "the click casts the single form")
+WoW.SetAura("player", H.NAME.FORT_SINGLE, 3600, 3500)
+H.runScript(solo, "PreClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "a free top-up, at will, once buffed")
+H.runScript(solo, "PostClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "PostClick re-arms the single form")
+
+-- The popover asks the same question.
+sh.ui:UpdatePopover(solo, solo._members, solo._def)
+local spr = sh.ui.popRows[1]
+H.eq(sh.ui.pop.hdrTxt:GetText(), H.NAME.FORT_SINGLE, "the popover's header names the single form")
+H.eq(spr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "its left click casts it")
+H.runScript(spr, "PostClick", "LeftButton")
+H.eq(spr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and its PostClick re-arms the single form, not the Prayer")
+local askedRange = {}
+local realRange = lib.API.SpellRange
+lib.API.SpellRange = function(unit, spell) askedRange[spell] = true; return realRange(unit, spell) end
+sh.ui:ApplyPopRowVisuals(spr)
+lib.API.SpellRange = realRange
+H.check(askedRange[H.NAME.FORT_SINGLE] and not askedRange[H.NAME.FORT_GROUP],
+    "its range dot is about the single form")
+
+-- A group form that lasts longer is still worth its candle solo.
+sh.def("fort").grpDuration = 7200
+sh.ui:Update()
+solo = rowsFor(sh.ui, "fort")[1]
+H.eq(solo._primary, H.NAME.FORT_GROUP, "solo, a longer group form keeps the left click")
+sh.def("fort").grpDuration = nil
+
+-- Joining a group: the rebuild it brings turns the left click back into the
+-- group form, and redraws the hint under the mouse.
+sh.ui:Update()
+solo = rowsFor(sh.ui, "fort")[1]
+WoW.clearTooltip()
+H.runScript(solo, "OnEnter")
+WoW.mouseOver[solo] = true
+H.check(WoW.tooltipText():find("Power Word: Fortitude on", 1, true) ~= nil, "hovering, solo: " .. WoW.tooltipText())
+H.Party3()
+sh.ui:Update()
+local joined = rowsFor(sh.ui, "fort")[1]
+H.eq(sh.ui.soloLayout, false, "in a party, not solo")
+H.eq(joined._primary, H.NAME.FORT_GROUP, "in a party the left click is the group form again")
+H.check(WoW.tooltipText():find("Prayer of Fortitude on", 1, true) ~= nil,
+    "and the rebuild redrew the hint under the mouse: " .. WoW.tooltipText())
+WoW.mouseOver[solo] = nil
+H.runScript(solo, "OnLeave")
+
+------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly
 --
 -- Nothing on this client is known to be party-only, but the day one exists,

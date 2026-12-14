@@ -1547,9 +1547,15 @@ end
 -- to the single-target spell rather than leaving the primary click dead.
 -- Right-click is the mirror of that. A buff with no group spell at all (Thorns,
 -- Amplify Magic) casts the single spell on both.
-function Methods:ClickSpells(def)
+-- `solo` (r44, #123), optional: the player is not in a group. Then the left
+-- click casts the single form too, unless the group form lasts longer
+-- (GroupOutlasts, today Shadow Protection alone): on one person the group
+-- form is the same buff for a reagent and twice the mana. A host asking with
+-- one argument gets the answer it always had.
+function Methods:ClickSpells(def, solo)
     local grp  = def.hasGroup  and def.grp  or nil
     local sngl = def.hasSingle and def.sngl or nil
+    if solo and sngl and grp and not self:GroupOutlasts(def) then grp = nil end
     return grp or sngl, sngl or grp
 end
 
@@ -3778,7 +3784,7 @@ function Methods:ApplyPopRowVisuals(pr)
     -- The range dot describes the spell the LEFT click casts: a group spell
     -- can reach further than the single form, so the single spell's range
     -- would mark members out of reach that the group spell lands on fine.
-    local primarySpell = engine:ClickSpells(def)
+    local primarySpell = engine:ClickSpells(def, self.soloLayout)
     local range = lib.API.SpellRange(unit, primarySpell)
     local dur = engine:DurationFor(def, buffDur, spell)
     local pct = has and UI.Pct(rem, dur) or 0
@@ -4341,7 +4347,7 @@ function Methods:UpdatePopover(anchorRow, members, def)
     local preview = self.previewGroups ~= nil
     pop.hdrIcon:SetTexture(lib.API.SpellIcon(def.hasSingle and def.snglID or def.grpID, def.fallbackIcon))
     local popPrimary, popSecondary
-    if not preview then popPrimary, popSecondary = engine:ClickSpells(def) end
+    if not preview then popPrimary, popSecondary = engine:ClickSpells(def, self.soloLayout) end
     -- Name whatever the primary click actually casts.
     pop.hdrTxt:SetText(preview and (def.sngl or def.grp) or (popPrimary or def.sngl))
     pop._anchorRow = anchorRow
@@ -4432,7 +4438,7 @@ function Methods:PopRowPostClick(pr)
         -- Same rule as the main rows: do not re-arm a click aimed at someone
         -- dead, offline or gone.
         local valid = self.engine:IsValidTarget(pr._unit)
-        local primary, secondary = self.engine:ClickSpells(df)
+        local primary, secondary = self.engine:ClickSpells(df, self.soloLayout)
         pr:SetAttribute("spell1", valid and primary or nil)
         pr:SetAttribute("spell2", valid and secondary or nil)
     end
@@ -4555,7 +4561,9 @@ function Methods:ShowClickHint(row)
     -- The popover opens on this same hover, so sit on the other side.
     local side = (self:PopoverSide(row) == "right") and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
     OwnTooltip(row, side, (side == "ANCHOR_RIGHT") and TIP_GAP or -TIP_GAP)
-    GameTooltip:SetText(def.hasGroup and def.grp or def.sngl, 0.62, 0.85, 1.0)
+    -- What the left click casts (solo, the single form: #123), whether or not
+    -- it has a target right now.
+    GameTooltip:SetText(row._primary or (def.hasGroup and def.grp or def.sngl), 0.62, 0.85, 1.0)
 
     -- Resolve each click the way the click itself resolves it. Out of combat
     -- PreClick picks again at click time, so the wired attributes are NOT the
@@ -5132,6 +5140,11 @@ local function Rebuild(self)
     local groups, ord
     if preview then groups, ord = PreviewRoster(self) else groups, ord = engine:GatherGroups() end
     if #ord == 0 then self:Close(); return end
+    -- Solo (r44, #123): the same test GatherGroups makes before its solo
+    -- branch, decided once per rebuild. The rows, the popover, its PostClick
+    -- and its range dot all ask ClickSpells with it, so they cast the same
+    -- spell until the next rebuild - which a roster change brings.
+    self.soloLayout = (not preview) and GetNumGroupMembers() == 0
 
     -- The pass this runs inside is open from the top, which puts ActiveDefs
     -- inside it too - deliberately. A host's visibility rule can read auras:
@@ -5239,15 +5252,22 @@ local function Rebuild(self)
                 local r = self.rows[rowIdx]
                 local st = preview and PreviewStat(members, def) or engine:GroupStat(members, def)
                 local primary, secondary
-                if not preview then primary, secondary = engine:ClickSpells(def) end
+                if not preview then primary, secondary = engine:ClickSpells(def, self.soloLayout) end
                 local groupMode = def.hasGroup and true or false
                 -- A raid-wide group spell is aimed across the roster (at
                 -- will, or quiet once nobody needs it under the host's
                 -- buffDuration); a party-scope one keeps picking inside this
                 -- row's own members, as it always did.
-                local castMembers = raidWide[def.id] or members
+                local raidList = raidWide[def.id]
+                -- Solo, the left click may be the single form (#123): then
+                -- the row is an ordinary single-target row - single range,
+                -- refusal memory, always somebody valid.
+                if primary and primary ~= def.grp then
+                    groupMode, raidList = false, nil
+                end
+                local castMembers = raidList or members
                 local primaryUnit
-                if primary and raidWide[def.id] then
+                if primary and raidList then
                     primaryUnit = self:RaidPick(castMembers, def)
                 elseif primary then
                     primaryUnit = engine:PickTarget(members, def, groupMode, st)
@@ -5269,7 +5289,7 @@ local function Rebuild(self)
                 -- Kept on the row so PreClick and the tooltip re-pick against
                 -- the same list this pass used. Nil for a party-scope def,
                 -- which reads as "use my own members".
-                r._castMembers = preview and nil or raidWide[def.id]
+                r._castMembers = (not preview) and raidList or nil
 
                 self:ApplyRowVisuals(r, st)
 
@@ -5371,6 +5391,14 @@ local function Rebuild(self)
         else
             pop:Hide()    -- the row it belonged to is gone
         end
+    end
+    -- Nor does it redraw the hint over the row under the mouse, whose spell
+    -- or target this rebuild may have changed: joining a group turns a solo
+    -- single form back into the group form (#123), and a pooled row can now
+    -- be another buff's. Described as what it is now.
+    local hr = self.hintRow
+    if not preview and hr and hr._active and lib.API.IsMouseOver(hr) then
+        self:ShowClickHint(hr)
     end
 end
 
