@@ -375,7 +375,9 @@ and the like name those sections.
     Shadow Protection differs (600 s single, 1200 s Prayer), so only its defs declare it (Buffy,
     and Priestly in its own follow-up). Without the declaration a single-form holder simply counts
     as buffed: an upgrade there would spend a reagent and twice the mana for no time. The refresh
-    does not depend on it. One group-form holder, a remembered read or an unrecognised name withholds it; a
+    does not depend on it. The upgrade aims at a member who supplied its evidence and whom the
+    group spell is confirmed to reach (`IN_RANGE` of `def.grp`), the least time left first; with
+    none in reach it arms nothing (Codex P2 on #122). One group-form holder, a remembered read or an unrecognised name withholds it; a
     missing member arms it first, as before. After one cast its target holds the group form, so the
     offer ends on every row: one reagent at most. The rebuild and `PostClick` wire the combat aim
     with the missing-only rule, so an all-single roster enters a fight with the row unwired, never

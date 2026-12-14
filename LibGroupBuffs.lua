@@ -2345,6 +2345,12 @@ function Methods:PickRaidTarget(members, def, st, atClick)
     -- member with a short single under a fresh group form above the one
     -- whose group form is actually running out (Codex P3 on #124).
     local lowUnit, lowRem = nil, math.huge
+    -- The upgrade's own target: a member who supplied its evidence (a live
+    -- single form, no group form) and whom the group spell can reach, the
+    -- least time left first. The generic picker could aim elsewhere: its
+    -- second pass ignores range, and it may prefer a member whose auras could
+    -- not be read at all (Codex P2 on #122).
+    local upUnit, upRem = nil, math.huge
     for _, m in ipairs(members) do
         -- Only somebody we could actually CAST on counts as missing. An
         -- offline or dead member has no buff and cannot be given one, and
@@ -2381,7 +2387,14 @@ function Methods:PickRaidTarget(members, def, st, atClick)
                             renewRem = rem
                         end
                     end
-                    if singleOnly then nSingle = nSingle + 1 else groupSeen = true end
+                    if singleOnly then
+                        nSingle = nSingle + 1
+                        if rem < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                            upUnit, upRem = m.unit, rem
+                        end
+                    else
+                        groupSeen = true
+                    end
                     if renewRem and renewRem < REFRESH_SEC
                         and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
                         anyLow = true
@@ -2391,8 +2404,9 @@ function Methods:PickRaidTarget(members, def, st, atClick)
             end
         end
     end
-    if anyMissing or (atClick and nSingle > 0 and not groupSeen and self:GroupOutlasts(def)) then
-        return self:PickTarget(members, def, true, st)
+    if anyMissing then return self:PickTarget(members, def, true, st) end
+    if atClick and nSingle > 0 and not groupSeen and self:GroupOutlasts(def) and upUnit then
+        return upUnit
     end
     if atClick and anyLow then return lowUnit end
     return nil
