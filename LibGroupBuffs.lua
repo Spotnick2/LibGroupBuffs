@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 43
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 44
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -1547,9 +1547,15 @@ end
 -- to the single-target spell rather than leaving the primary click dead.
 -- Right-click is the mirror of that. A buff with no group spell at all (Thorns,
 -- Amplify Magic) casts the single spell on both.
-function Methods:ClickSpells(def)
+-- `solo` (r44, #123), optional: the player is not in a group. Then the left
+-- click casts the single form too, unless the group form lasts longer
+-- (GroupOutlasts, today Shadow Protection alone): on one person the group
+-- form is the same buff for a reagent and twice the mana. A host asking with
+-- one argument gets the answer it always had.
+function Methods:ClickSpells(def, solo)
     local grp  = def.hasGroup  and def.grp  or nil
     local sngl = def.hasSingle and def.sngl or nil
+    if solo and sngl and grp and not self:GroupOutlasts(def) then grp = nil end
     return grp or sngl, sngl or grp
 end
 
@@ -2268,7 +2274,8 @@ function Methods:IsRaidWide(def)
     return def.hasGroup and (def.groupScope or "raid") == "raid"
 end
 
--- Who to cast a RAID-WIDE group spell at, or nil when nobody needs it.
+-- Who to cast a RAID-WIDE group spell at, or nil when nobody needs it, for a
+-- host that respects durations (see below; RaidPick decides).
 --
 -- The difference from PickTarget is the nil. PickTarget always answers with
 -- somebody - the lowest remaining, if nobody is missing - which is right for a
@@ -2281,11 +2288,26 @@ end
 -- re-picks at click time out of combat, so the second click through the eighth
 -- find nobody missing and cast nothing at all.
 --
--- Refreshing early is deliberately NOT offered here. It costs a reagent and
--- buys little on an hour-long buff; a member who needs topping up individually
--- is what the single-target click and the popover are for.
+-- This is the rule for a host whose player asked to respect durations (r44,
+-- #123: the UI host's `buffDuration`, PallyPower's "Buff Duration" option). By
+-- default the UI does not call this at all: like PallyPower's auto button, the
+-- raid-wide click then casts at will (PickTarget), a reagent a click.
 --
--- One exception, the upgrade (r43, #121), only when `upgrade` is true: when
+-- Two exceptions, both only when `atClick` is true.
+--
+-- The refresh (r44, #123): somebody's group form has under REFRESH_SEC left.
+-- PallyPower's Greater Blessing path refreshes under 600 s, and the group form
+-- is its analogue here (the raid-wide cast, the reagent). Only a member the
+-- cast can reach counts - in range of the group spell, as PallyPower's
+-- candidates must be - or one out of reach would keep every row armed at a
+-- reagent a click. What counts is the GROUP form's time, the one the cast
+-- renews: a member wearing both forms is judged on the group form, so a
+-- single form about to run out under a fresh group form never arms it. A
+-- member on the single form alone counts with its time, since the cast gives
+-- them the group form. Live reads only: a remembered time may predate a
+-- refresh nobody saw, and must not spend a reagent.
+--
+-- The upgrade (r43, #121): when
 -- every castable member who has the buff has it through its SINGLE form, and
 -- the group form lasts longer (GroupOutlasts: the def declares grpDuration),
 -- the group form is offered. On Forever that is Shadow Protection alone: its
@@ -2300,18 +2322,29 @@ end
 -- eight rows armed at a candle a click. Missing members still arm the click
 -- first, whatever anyone else holds.
 --
--- Only a pick for a click happening now, out of combat, passes `upgrade`:
+-- Only a pick for a click happening now, out of combat, passes `atClick`:
 -- RowPreClick's left click and the hint that describes it. The aim the rebuild
 -- and PostClick wire is what a click in COMBAT casts, where PreClick cannot
 -- re-pick, so it keeps the missing-only rule: an all-single roster enters a
--- fight with the row disarmed, as before, instead of eight armed Prayers.
+-- fight with the row disarmed, as before, instead of eight armed Prayers. The
+-- refresh could not be wired anyway: no rebuild runs when a timer crosses the
+-- threshold, so a wired "under 10 minutes" would be stale both ways.
 --
--- Only live evidence counts toward it: a single form read this moment, and a
--- read of the group name alone that says it is not there, so a member who
--- somehow wears both counts as a group holder. Anything else seen on a member
--- (the group form, a remembered read, a name not recognised) withholds it.
-function Methods:PickRaidTarget(members, def, st, upgrade)
-    local anyMissing, nSingle, groupSeen = false, 0, false
+-- Only live evidence counts toward the upgrade: a single form read this
+-- moment, and a read of the group name alone that says it is not there, so a
+-- member who somehow wears both counts as a group holder. Anything else seen
+-- on a member (the group form, a remembered read, a name not recognised)
+-- withholds it.
+local REFRESH_SEC = 600
+Engine.REFRESH_SEC = REFRESH_SEC
+
+function Methods:PickRaidTarget(members, def, st, atClick)
+    local anyMissing, nSingle, groupSeen, anyLow = false, 0, false, false
+    -- The refresh's own target: the qualifying member with the least group
+    -- form left. PickTarget reads the single form first, so it would rank a
+    -- member with a short single under a fresh group form above the one
+    -- whose group form is actually running out (Codex P3 on #124).
+    local lowUnit, lowRem = nil, math.huge
     -- The upgrade's own target: a member who supplied its evidence (a live
     -- single form, no group form) and whom the group spell can reach, the
     -- least time left first. The generic picker could aim elsewhere: its
@@ -2337,24 +2370,45 @@ function Methods:PickRaidTarget(members, def, st, upgrade)
             -- A covered member cannot be given it either (#95).
             if not cover then
                 if state == ST_MISSING then anyMissing = true break end
-                if upgrade and state == ST_HAS then
-                    if basis == "live" and spell ~= nil and spell == def.sngl and def.grp
-                        and lib.API.ReadBuff(m.unit, { def.grp }, self.auraPass) == "NONE" then
+                if atClick and state == ST_HAS then
+                    -- singleOnly: the upgrade's evidence. renewRem: the time
+                    -- the cast would renew, for the refresh; nil when there
+                    -- is no live evidence of it.
+                    local singleOnly, renewRem = false, nil
+                    if basis == "live" and spell ~= nil and def.grp then
+                        if spell == def.sngl then
+                            local gState, gRem = lib.API.ReadBuff(m.unit, { def.grp }, self.auraPass)
+                            if gState == "NONE" then
+                                singleOnly, renewRem = true, rem
+                            elseif gState == "HAS" then
+                                renewRem = gRem
+                            end
+                        elseif spell == def.grp then
+                            renewRem = rem
+                        end
+                    end
+                    if singleOnly then
                         nSingle = nSingle + 1
-                        if (rem or 0) < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
-                            upUnit, upRem = m.unit, rem or 0
+                        if rem < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                            upUnit, upRem = m.unit, rem
                         end
                     else
                         groupSeen = true
+                    end
+                    if renewRem and renewRem < REFRESH_SEC
+                        and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                        anyLow = true
+                        if renewRem < lowRem then lowUnit, lowRem = m.unit, renewRem end
                     end
                 end
             end
         end
     end
     if anyMissing then return self:PickTarget(members, def, true, st) end
-    if upgrade and nSingle > 0 and not groupSeen and self:GroupOutlasts(def) then
-        return upUnit   -- nil when no single-form holder is in reach
+    if atClick and nSingle > 0 and not groupSeen and self:GroupOutlasts(def) and upUnit then
+        return upUnit
     end
+    if atClick and anyLow then return lowUnit end
     return nil
 end
 
@@ -2633,6 +2687,8 @@ do -- UI ======================================================================
 --         footerItems = function() return { { itemID =, icon =, usedBy =,
 --                                             color = function(count) return r, g, b end } } end,
 --         alpha = fn, locked = fn, popoverSide = fn, showClickHints = fn,   -- optional
+--         buffDuration = fn,   -- optional (r44): true = the raid-wide left click
+--                              -- only casts when somebody needs it; absent = at will
 --         getPos = function() return pos, whyNil end, setPos = function(pos) end,
 --         setVisible = function(visible) end,
 --         onLayout = function(ui) end, onVisibility = function(ui, visible) end,  -- optional
@@ -2971,7 +3027,7 @@ local function Fail(msg) error("LibGroupBuffs UI.New: " .. msg, 3) end
 
 local OPTIONAL_FUNCTIONS = {
     "appearance", "footerItems", "previewFooterItems", "alpha", "scale", "locked", "popoverSide", "showClickHints",
-    "growDirection",
+    "growDirection", "buffDuration",
     "getPos", "setPos", "setVisible", "onLayout", "onVisibility", "onCloseDeferred",
     "onTick", "onAppearance", "onMinimizeDeferred", "bodyStyle",
 }
@@ -3748,7 +3804,7 @@ function Methods:ApplyPopRowVisuals(pr)
     -- The range dot describes the spell the LEFT click casts: a group spell
     -- can reach further than the single form, so the single spell's range
     -- would mark members out of reach that the group spell lands on fine.
-    local primarySpell = engine:ClickSpells(def)
+    local primarySpell = engine:ClickSpells(def, self.soloLayout)
     local range = lib.API.SpellRange(unit, primarySpell)
     local dur = engine:DurationFor(def, buffDur, spell)
     local pct = has and UI.Pct(rem, dur) or 0
@@ -3839,10 +3895,15 @@ local function RefreshTimersBody(self)
     -- the row - so buff somebody and the tooltip would still call them
     -- missing. Redraw it here, the same reason a rebuild re-drives the
     -- popover. Out of combat the popover is open and shows this live.
-    if InCombatLockdown() and self.hintRow and self.hintRow._active
-        and lib.API.IsMouseOver(self.hintRow)
+    -- One case changes out of combat with time alone (#123): a raid-wide
+    -- row's left click, when the host respects durations, arms once the group
+    -- form drops under ten minutes, with no event to say so. Redraw that too,
+    -- or the hint keeps saying "nothing to buff" over a click that casts.
+    local hr = self.hintRow
+    if hr and hr._active and lib.API.IsMouseOver(hr)
+        and (InCombatLockdown() or (hr._castMembers and self:RespectsDuration()))
     then
-        self:ShowClickHint(self.hintRow)
+        self:ShowClickHint(hr)
     end
 end
 
@@ -4306,7 +4367,7 @@ function Methods:UpdatePopover(anchorRow, members, def)
     local preview = self.previewGroups ~= nil
     pop.hdrIcon:SetTexture(lib.API.SpellIcon(def.hasSingle and def.snglID or def.grpID, def.fallbackIcon))
     local popPrimary, popSecondary
-    if not preview then popPrimary, popSecondary = engine:ClickSpells(def) end
+    if not preview then popPrimary, popSecondary = engine:ClickSpells(def, self.soloLayout) end
     -- Name whatever the primary click actually casts.
     pop.hdrTxt:SetText(preview and (def.sngl or def.grp) or (popPrimary or def.sngl))
     pop._anchorRow = anchorRow
@@ -4386,6 +4447,11 @@ function Methods:PopRowPreClick(pr)
     if not self.engine:IsValidTarget(pr._unit) then
         pr:SetAttribute("spell1", nil)
         pr:SetAttribute("spell2", nil)
+    elseif pr._def and not self.soloLayout and self:SoloNow() then
+        -- Left the group since the popover was wired (Codex P2 on #124).
+        local primary, secondary = self.engine:ClickSpells(pr._def, true)
+        pr:SetAttribute("spell1", primary)
+        pr:SetAttribute("spell2", secondary)
     end
 end
 
@@ -4397,7 +4463,7 @@ function Methods:PopRowPostClick(pr)
         -- Same rule as the main rows: do not re-arm a click aimed at someone
         -- dead, offline or gone.
         local valid = self.engine:IsValidTarget(pr._unit)
-        local primary, secondary = self.engine:ClickSpells(df)
+        local primary, secondary = self.engine:ClickSpells(df, self:SoloNow())
         pr:SetAttribute("spell1", valid and primary or nil)
         pr:SetAttribute("spell2", valid and secondary or nil)
     end
@@ -4461,18 +4527,73 @@ function Methods:HideClickHint()
 end
 
 -- Where a row's LEFT click is aimed, re-picked now rather than trusted from
--- the last layout. A raid-wide group buff is aimed across the roster and
--- answers nil once nobody needs it; everything else keeps the old behaviour of
--- picking inside the row's own members.
+-- the last layout. A raid-wide group buff is aimed across the roster
+-- (RaidPick: at will, or nil once nobody needs it when the host respects
+-- durations); everything else keeps the old behaviour of picking inside the
+-- row's own members.
 -- `useRefusals`: PreClick's out-of-combat pick skips members the client just
 -- refused the single form on (#97). The aim wired between clicks never does,
 -- since a click in combat uses it and combat forgets the refusals.
--- `upgrade`: the same two callers let a raid-wide row offer the group form
--- over a roster holding only the single form (#121, PickRaidTarget). The aim
+-- `atClick`: the same two callers let a raid-wide row offer the group form
+-- over a roster holding only the single form (#121), or a refresh under ten
+-- minutes (#123), when the host respects durations (PickRaidTarget). The aim
 -- wired between clicks never does, for the same reason.
-local function PrimaryPick(engine, r, useRefusals, upgrade)
-    if r._castMembers then return engine:PickRaidTarget(r._castMembers, r._def, nil, upgrade) end
-    return engine:PickTarget(r._members, r._def, r._groupMode, nil, useRefusals)
+-- The host's `buffDuration` (r44, #123), named after PallyPower's "Buff
+-- Duration" option and with its polarity and default. Absent or false: the
+-- raid-wide LEFT click casts at will - missing members first, then the least
+-- time left, and when nobody needs it, still somebody valid - a reagent a
+-- click, wired for combat too, exactly like PallyPower's auto button. True:
+-- only when somebody needs it (PickRaidTarget). Read at every pick, so a host
+-- that changes it calls ui:ScheduleRefresh() for the wired aim; a click out of
+-- combat sees it at once. The right click is not governed by it, including a
+-- group-only def's, whose right click casts the group spell too.
+function Methods:RespectsDuration()
+    local f = self.host.buffDuration
+    if f == nil then return false end
+    return f() and true or false
+end
+
+-- Who a raid-wide row's left click casts at, under the host's option. An
+-- explicit branch: a quiet nil from PickRaidTarget must stay nil.
+function Methods:RaidPick(members, def, st, atClick)
+    if self:RespectsDuration() then
+        return self.engine:PickRaidTarget(members, def, st, atClick)
+    end
+    -- At will. The cast covers the whole raid, so the target matters only for
+    -- validity and range, and PickTarget answers somebody whenever anybody
+    -- valid and uncovered exists, in range first. With nobody in range its
+    -- second pass still aims, and the cast fails, as the hint says it will.
+    return self.engine:PickTarget(members, def, true, st)
+end
+
+local function PrimaryPick(ui, r, useRefusals, atClick)
+    if r._castMembers then return ui:RaidPick(r._castMembers, r._def, nil, atClick) end
+    return ui.engine:PickTarget(r._members, r._def, r._groupMode, nil, useRefusals)
+end
+
+-- Solo, for what a click made NOW should cost (Codex P2 on #124). The rebuild
+-- decided soloLayout, but leaving a party queues that rebuild 0.35 s later,
+-- and a click in between must not cast the group form on the player alone.
+-- Only that direction: joining a group before the rebuild casts the stale
+-- single form, which costs nothing.
+function Methods:SoloNow()
+    if self.soloLayout then return true end
+    return not self.previewGroups and GetNumGroupMembers() == 0
+end
+
+-- The row's left click, spell and target, decided now, out of combat. The
+-- row's own when the layout still holds; the single form, aimed as any
+-- single-target row aims, when the player has left the group since.
+local function LiveLeft(ui, r, useRefusals, atClick)
+    local spell, def = r._primary, r._def
+    if not spell then return nil end
+    if def.grp and spell == def.grp and ui:SoloNow() then
+        local live = ui.engine:ClickSpells(def, true)
+        if live ~= spell then
+            return live, ui.engine:PickTarget(r._members, def, false, nil, useRefusals)
+        end
+    end
+    return spell, PrimaryPick(ui, r, useRefusals, atClick)
 end
 
 function Methods:ShowClickHint(row)
@@ -4490,7 +4611,13 @@ function Methods:ShowClickHint(row)
     -- The popover opens on this same hover, so sit on the other side.
     local side = (self:PopoverSide(row) == "right") and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
     OwnTooltip(row, side, (side == "ANCHOR_RIGHT") and TIP_GAP or -TIP_GAP)
-    GameTooltip:SetText(def.hasGroup and def.grp or def.sngl, 0.62, 0.85, 1.0)
+    -- What the left click casts (solo, the single form: #123), whether or not
+    -- it has a target right now.
+    local title = row._primary
+    if title and def.grp and title == def.grp and not InCombatLockdown() and self:SoloNow() then
+        title = self.engine:ClickSpells(def, true)
+    end
+    GameTooltip:SetText(title or (def.hasGroup and def.grp or def.sngl), 0.62, 0.85, 1.0)
 
     -- Resolve each click the way the click itself resolves it. Out of combat
     -- PreClick picks again at click time, so the wired attributes are NOT the
@@ -4504,7 +4631,7 @@ function Methods:ShowClickHint(row)
         if not spell or not row._members then return nil end
         local unit
         if which == 1 then
-            unit = PrimaryPick(engine, row, true, true)
+            spell, unit = LiveLeft(self, row, true, true)
         else
             unit = engine:PickTarget(row._members, def, false, nil, true)
         end
@@ -4636,10 +4763,13 @@ function Methods:RowPreClick(r, button)
         -- row per subgroup, so it is offered eight times in a full raid; this
         -- re-picks at click time, finds nobody left missing after the first
         -- cast, and clears the spell. Clicks two through eight cast nothing.
-        -- It is also where an all-single roster is offered the group form
-        -- (#121): out of combat only, so never on the aim a fight inherits.
-        local unit = PrimaryPick(engine, r, true, true)
-        r:SetAttribute("spell1", unit and r._primary or nil)
+        -- That is when the host respects durations (#123); by default the
+        -- click casts at will, like PallyPower's auto button. It is also
+        -- where an all-single roster is offered the group form (#121), and a
+        -- group form under ten minutes a refresh (#123): out of combat only,
+        -- so never on the aim a fight inherits.
+        local spell, unit = LiveLeft(self, r, true, true)
+        r:SetAttribute("spell1", unit and spell or nil)
         if unit then r:SetAttribute("unit1", unit) end
     else
         if not r._secondary then
@@ -4662,9 +4792,9 @@ function Methods:RowPostClick(r)
     local df, ms = r._def, r._members
     if not df or not ms then return end
     local engine = self.engine
-    local pUnit = r._primary   and PrimaryPick(engine, r) or nil
+    local pSpell, pUnit = LiveLeft(self, r)
     local sUnit = r._secondary and engine:PickTarget(ms, df, false) or nil
-    r:SetAttribute("spell1", pUnit and r._primary or nil)
+    r:SetAttribute("spell1", pUnit and pSpell or nil)
     r:SetAttribute("unit1",  pUnit or "player")
     r:SetAttribute("spell2", sUnit and r._secondary or nil)
     r:SetAttribute("unit2",  sUnit or "player")
@@ -5064,6 +5194,11 @@ local function Rebuild(self)
     local groups, ord
     if preview then groups, ord = PreviewRoster(self) else groups, ord = engine:GatherGroups() end
     if #ord == 0 then self:Close(); return end
+    -- Solo (r44, #123): the same test GatherGroups makes before its solo
+    -- branch, decided once per rebuild. The rows, the popover, its PostClick
+    -- and its range dot all ask ClickSpells with it, so they cast the same
+    -- spell until the next rebuild - which a roster change brings.
+    self.soloLayout = (not preview) and GetNumGroupMembers() == 0
 
     -- The pass this runs inside is open from the top, which puts ActiveDefs
     -- inside it too - deliberately. A host's visibility rule can read auras:
@@ -5171,15 +5306,23 @@ local function Rebuild(self)
                 local r = self.rows[rowIdx]
                 local st = preview and PreviewStat(members, def) or engine:GroupStat(members, def)
                 local primary, secondary
-                if not preview then primary, secondary = engine:ClickSpells(def) end
+                if not preview then primary, secondary = engine:ClickSpells(def, self.soloLayout) end
                 local groupMode = def.hasGroup and true or false
-                -- A raid-wide group spell is aimed across the roster and goes
-                -- quiet once nobody needs it; a party-scope one keeps picking
-                -- inside this row's own members, as it always did.
-                local castMembers = raidWide[def.id] or members
+                -- A raid-wide group spell is aimed across the roster (at
+                -- will, or quiet once nobody needs it under the host's
+                -- buffDuration); a party-scope one keeps picking inside this
+                -- row's own members, as it always did.
+                local raidList = raidWide[def.id]
+                -- Solo, the left click may be the single form (#123): then
+                -- the row is an ordinary single-target row - single range,
+                -- refusal memory, always somebody valid.
+                if primary and primary ~= def.grp then
+                    groupMode, raidList = false, nil
+                end
+                local castMembers = raidList or members
                 local primaryUnit
-                if primary and raidWide[def.id] then
-                    primaryUnit = engine:PickRaidTarget(castMembers, def)
+                if primary and raidList then
+                    primaryUnit = self:RaidPick(castMembers, def)
                 elseif primary then
                     primaryUnit = engine:PickTarget(members, def, groupMode, st)
                 end
@@ -5200,7 +5343,7 @@ local function Rebuild(self)
                 -- Kept on the row so PreClick and the tooltip re-pick against
                 -- the same list this pass used. Nil for a party-scope def,
                 -- which reads as "use my own members".
-                r._castMembers = preview and nil or raidWide[def.id]
+                r._castMembers = (not preview) and raidList or nil
 
                 self:ApplyRowVisuals(r, st)
 
@@ -5302,6 +5445,14 @@ local function Rebuild(self)
         else
             pop:Hide()    -- the row it belonged to is gone
         end
+    end
+    -- Nor does it redraw the hint over the row under the mouse, whose spell
+    -- or target this rebuild may have changed: joining a group turns a solo
+    -- single form back into the group form (#123), and a pooled row can now
+    -- be another buff's. Described as what it is now.
+    local hr = self.hintRow
+    if not preview and hr and hr._active and lib.API.IsMouseOver(hr) then
+        self:ShowClickHint(hr)
     end
 end
 

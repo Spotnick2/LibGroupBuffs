@@ -473,6 +473,10 @@ H.eq(ui:GroupLabel(nil), "this group", "a group label for nothing still reads")
 -- reagents in the bag. What changes is that the click goes quiet once nobody
 -- needs it, and that it is aimed across the ROSTER rather than inside one
 -- subgroup - so whichever row you click fixes everybody.
+--
+-- That quiet click is now the rule for a host that respects durations (#123,
+-- the host's buffDuration). This block and #121's run with it on; the default,
+-- at will, is #123's block below.
 ------------------------------------------------------------
 
 WoW.reset()
@@ -486,6 +490,8 @@ for i = 1, 10 do
 end
 local rh = H.PriestUI()
 rh.config.visible.shadow = false
+local respect = true
+rh.ui.host.buffDuration = function() return respect end
 rh.engine:RefreshSpells()
 rh.ui:Update()
 
@@ -695,6 +701,278 @@ H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "and a live read off
 for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
 rh.def("fort").grpDuration = nil
 for i = 1, 10 do WoW.range["raid" .. i] = nil end
+
+------------------------------------------------------------
+-- #123: at will by default, like PallyPower's auto button
+--
+-- With the host's buffDuration absent or false (PallyPower's "Buff Duration"
+-- option, off by default), the raid-wide left click always casts: wired for
+-- combat, re-picked at click time, and named by the hint. With it on, the
+-- rule above holds, plus a refresh at click time once a group form is under
+-- ten minutes (PallyPower's Greater Blessing cutoff) - never wired, since no
+-- rebuild runs when a timer crosses it.
+------------------------------------------------------------
+
+H.eq(lib.Engine.REFRESH_SEC, 600, "the refresh threshold is PallyPower's Greater Blessing one")
+H.check(not pcall(lib.UI.New, { engine = rh.engine, owner = "Priestly", buffDuration = true }),
+    "buffDuration must be a function, like every optional host callback")
+
+-- The default: everybody holds the group form for an hour, and the click
+-- still casts, on every row, for combat too.
+respect = false
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), H.NAME.FORT_GROUP,
+        "row " .. i .. ": at will, the rebuild wires the group cast over a fully buffed raid")
+    H.check(tostring(r:GetAttribute("unit1")):match("^raid%d+$") ~= nil,
+        "row " .. i .. ": at a raid member: " .. tostring(r:GetAttribute("unit1")))
+end
+local atWill = upgradeHint(fortRows[2])
+H.check(atWill:find("Prayer of Fortitude on group 2", 1, true) ~= nil, "the hint names the cast: " .. atWill)
+H.check(not atWill:find("nothing to buff", 1, true), "never \"nothing to buff\" over a click that casts: " .. atWill)
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click casts it again")
+H.runScript(fortRows[2], "PostClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "PostClick wires it for combat too")
+WoW.inCombat = true
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a combat click casts the wired group form")
+H.check(upgradeHint(fortRows[1]):find("Prayer of Fortitude on group 1", 1, true) ~= nil,
+    "and the combat hint, reading the wiring, says so: " .. upgradeHint(fortRows[1]))
+WoW.inCombat = false
+
+-- Who it aims at: the missing first, then the least time left.
+WoW.ClearAuras("raid7")
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid7", "at will, a missing member still comes first")
+WoW.SetAura("raid7", H.NAME.FORT_GROUP, 3600, 3600)
+WoW.ClearAuras("raid4")
+WoW.SetAura("raid4", H.NAME.FORT_GROUP, 3600, 900)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid4", "then the least time left")
+WoW.ClearAuras("raid4")
+WoW.SetAura("raid4", H.NAME.FORT_GROUP, 3600, 3600)
+
+-- The host turns the option on: the rebuild it asks for quiets the rows.
+-- The refresh below counts only members confirmed in range of the group
+-- spell; the mock answers unknown unless told.
+for i = 1, 10 do WoW.range["raid" .. i] = true end
+respect = true
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), nil, "row " .. i .. ": with the option on, a fully buffed raid's rows go quiet")
+end
+
+-- With it on, a group form under ten minutes is offered at click time.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 599)
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+for i, r in ipairs(fortRows) do
+    H.eq(r:GetAttribute("spell1"), nil, "row " .. i .. ": the rebuild never wires a refresh")
+end
+H.check(upgradeHint(fortRows[2]):find("Prayer of Fortitude on group 2", 1, true) ~= nil,
+    "the hint offers the refresh: " .. upgradeHint(fortRows[2]))
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click refreshes a group form under ten minutes")
+H.eq(fortRows[2]:GetAttribute("unit1"), "raid3", "aimed at the one running low")
+H.runScript(fortRows[2], "PostClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "PostClick leaves the combat aim unwired")
+
+-- Exactly ten minutes is not under.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 600)
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "600 s left is not under ten minutes")
+
+-- One the cast cannot reach does not keep every row armed.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 599)
+WoW.range.raid3 = false
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "a member out of range does not count toward the refresh")
+WoW.range.raid3 = true
+
+-- Under the reads' secrecy the time is remembered, not seen: no reagent on it.
+rh.ui:Update()
+WoW.secret, WoW.auraReadsThrow = true, true
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "a remembered time does not count toward the refresh")
+WoW.secret, WoW.auraReadsThrow = false, false
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a live one does")
+
+-- What counts is the GROUP form's time, the one the cast renews: a single
+-- form running out under a fresh group form arms nothing, on any row.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 60)
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 3600)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a fresh group form vetoes a short single form beside it")
+H.runScript(fortRows[2], "PreClick", "LeftButton")
+H.eq(fortRows[2]:GetAttribute("spell1"), nil, "on the other row too, before any rebuild")
+
+-- A single form alone, under ten minutes, counts with its own time (the
+-- others hold the group form, so the #121 upgrade cannot be what arms it).
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 60)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a short single form alone is refreshed")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid3", "at its holder")
+-- ...unless the group-name read is refused: no evidence, no reagent.
+local realRead = lib.API.ReadBuff
+lib.API.ReadBuff = function(unit, names, pass)
+    if #names == 1 and names[1] == H.NAME.FORT_GROUP then return "BLOCKED" end
+    return realRead(unit, names, pass)
+end
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a refused group-name read gives no evidence")
+lib.API.ReadBuff = realRead
+
+-- The refresh aims at the member whose GROUP form is running out (Codex P3
+-- on #124): raid3's short single sits under a fresh Prayer, raid5's Prayer
+-- has 500 s left. Read single-first, raid3 would look like the lowest.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 30)
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 3500)
+WoW.ClearAuras("raid5")
+WoW.SetAura("raid5", H.NAME.FORT_GROUP, 3600, 500)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a group form at 500 s is refreshed")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid5", "aimed at its holder, not at a short single under a fresh Prayer")
+WoW.ClearAuras("raid5")
+WoW.SetAura("raid5", H.NAME.FORT_GROUP, 3600, 3600)
+
+-- The hint follows the clock with the mouse resting on the row: nothing else
+-- tells it a group form just dropped under ten minutes.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 610)
+rh.ui:Update()
+fortRows = rowsFor(rh.ui, "fort")
+WoW.clearTooltip()
+H.runScript(fortRows[1], "OnEnter")
+WoW.mouseOver[fortRows[1]] = true
+H.check(WoW.tooltipText():find("nothing to buff", 1, true) ~= nil,
+    "at 610 s the hint says nothing to buff: " .. WoW.tooltipText())
+WoW.time = WoW.time + 11
+rh.ui:RefreshTimers()
+H.check(WoW.tooltipText():find("Prayer of Fortitude on group 1", 1, true) ~= nil,
+    "at 599 s the tick redraws it with the cast: " .. WoW.tooltipText())
+WoW.mouseOver[fortRows[1]] = nil
+H.runScript(fortRows[1], "OnLeave")
+for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
+for i = 1, 10 do WoW.range["raid" .. i] = nil end
+
+------------------------------------------------------------
+-- #123: solo, the left click casts the single form
+--
+-- On one person the group form is the same buff for a candle and twice the
+-- mana (the two forms last an hour each on Forever), and at will that was
+-- every solo click on 03641e1. Unless the group form lasts longer (Shadow
+-- Protection's 20 minutes over 10: GroupOutlasts). The rows, the popover, its
+-- PostClick and its range dot agree, decided once per rebuild.
+------------------------------------------------------------
+
+WoW.reset()
+H.TeachSpells({ "FORT_SINGLE", "FORT_GROUP" })
+local sh = H.PriestUI()
+sh.config.visible.shadow = false
+sh.config.showSolo = true
+sh.engine:RefreshSpells()
+WoW.SetUnit("player", { name = "Karuzo Elegia", guid = "P0", class = "PRIEST" })
+WoW.groupMembers = 0
+sh.ui:Update()
+local solo = rowsFor(sh.ui, "fort")[1]
+H.check(solo ~= nil, "solo, the window draws the Fortitude row")
+H.eq(sh.ui.soloLayout, true, "the rebuild knows it is solo")
+H.eq(solo._primary, H.NAME.FORT_SINGLE, "solo, the left click is the single form")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and the button is wired with it")
+H.eq(solo:GetAttribute("unit1"), "player", "on the player")
+H.eq(solo._castMembers, nil, "as an ordinary single-target row")
+H.eq(sh.engine:ClickSpells(sh.def("fort")), H.NAME.FORT_GROUP,
+    "a host asking with one argument gets the answer it always had")
+
+local function soloHint(r)
+    WoW.clearTooltip()
+    sh.ui:ShowClickHint(r)
+    return WoW.tooltipText()
+end
+local sTip = soloHint(solo)
+H.check(sTip:find("Power Word: Fortitude on Karuzo", 1, true) ~= nil, "the hint names the single form on you: " .. sTip)
+H.check(not sTip:find("Prayer", 1, true), "and never the Prayer, title included: " .. sTip)
+
+H.runScript(solo, "PreClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "the click casts the single form")
+WoW.SetAura("player", H.NAME.FORT_SINGLE, 3600, 3500)
+H.runScript(solo, "PreClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "a free top-up, at will, once buffed")
+H.runScript(solo, "PostClick", "LeftButton")
+H.eq(solo:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "PostClick re-arms the single form")
+
+-- The popover asks the same question.
+sh.ui:UpdatePopover(solo, solo._members, solo._def)
+local spr = sh.ui.popRows[1]
+H.eq(sh.ui.pop.hdrTxt:GetText(), H.NAME.FORT_SINGLE, "the popover's header names the single form")
+H.eq(spr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "its left click casts it")
+H.runScript(spr, "PostClick", "LeftButton")
+H.eq(spr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and its PostClick re-arms the single form, not the Prayer")
+local askedRange = {}
+local realRange = lib.API.SpellRange
+lib.API.SpellRange = function(unit, spell) askedRange[spell] = true; return realRange(unit, spell) end
+sh.ui:ApplyPopRowVisuals(spr)
+lib.API.SpellRange = realRange
+H.check(askedRange[H.NAME.FORT_SINGLE] and not askedRange[H.NAME.FORT_GROUP],
+    "its range dot is about the single form")
+
+-- A group form that lasts longer is still worth its candle solo.
+sh.def("fort").grpDuration = 7200
+sh.ui:Update()
+solo = rowsFor(sh.ui, "fort")[1]
+H.eq(solo._primary, H.NAME.FORT_GROUP, "solo, a longer group form keeps the left click")
+sh.def("fort").grpDuration = nil
+
+-- Joining a group: the rebuild it brings turns the left click back into the
+-- group form, and redraws the hint under the mouse.
+sh.ui:Update()
+solo = rowsFor(sh.ui, "fort")[1]
+WoW.clearTooltip()
+H.runScript(solo, "OnEnter")
+WoW.mouseOver[solo] = true
+H.check(WoW.tooltipText():find("Power Word: Fortitude on", 1, true) ~= nil, "hovering, solo: " .. WoW.tooltipText())
+H.Party3()
+sh.ui:Update()
+local joined = rowsFor(sh.ui, "fort")[1]
+H.eq(sh.ui.soloLayout, false, "in a party, not solo")
+H.eq(joined._primary, H.NAME.FORT_GROUP, "in a party the left click is the group form again")
+H.check(WoW.tooltipText():find("Prayer of Fortitude on", 1, true) ~= nil,
+    "and the rebuild redrew the hint under the mouse: " .. WoW.tooltipText())
+WoW.mouseOver[solo] = nil
+H.runScript(solo, "OnLeave")
+
+-- Leaving the party: its rebuild is queued 0.35 s later, and a click in
+-- between must not cast the Prayer on the player alone (Codex P2 on #124).
+sh.ui:UpdatePopover(joined, joined._members, joined._def)
+local jpr = sh.ui.popRows[1]
+H.eq(jpr._unit, "player", "the popover's first row is the player")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_GROUP, "in the party the popover's left click is the Prayer")
+WoW.groupMembers = 0
+WoW.RemoveUnit("party1")
+WoW.RemoveUnit("party2")
+H.eq(sh.ui.soloLayout, false, "no rebuild yet: the layout still says party")
+local leftTip = soloHint(joined)
+H.check(leftTip:find("Power Word: Fortitude on Karuzo", 1, true) ~= nil and not leftTip:find("Prayer", 1, true),
+    "the hint already names the single form: " .. leftTip)
+H.runScript(joined, "PreClick", "LeftButton")
+H.eq(joined:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "a click before the rebuild casts the single form")
+H.eq(joined:GetAttribute("unit1"), "player", "on the player")
+H.runScript(joined, "PostClick", "LeftButton")
+H.eq(joined:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and PostClick re-arms the single form")
+H.runScript(jpr, "PreClick", "LeftButton")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "the open popover's click casts the single form too")
+H.runScript(jpr, "PostClick", "LeftButton")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and its PostClick re-arms it")
 
 ------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly
