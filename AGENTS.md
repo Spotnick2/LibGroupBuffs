@@ -331,6 +331,27 @@ and the like name those sections.
   eight reagents on one cast (#19); `PickTarget` still always answers with somebody, which is right
   for a cheap single-target top-up and wrong for this. Refreshing a raid-wide buff early is
   deliberately not offered.
+  **One exception, the upgrade (r43, #121):** `PickRaidTarget(members, def, st, upgrade)` with
+  `upgrade` also arms when every castable, uncovered member who has the buff holds only its
+  **single** form (a live read naming `def.sngl`, and a read of `def.grp` alone saying it is not
+  there), **and the group form lasts longer** (`Engine:GroupOutlasts(def)`: the def declares
+  `grpDuration`, above `duration`). Measured on Forever (the owner's tooltips, the 71346 spell
+  tables): the two forms of Fortitude, Spirit, Intellect and the Mark last an hour each, and only
+  Shadow Protection differs (600 s single, 1200 s Prayer), so only its defs declare it (Buffy, and
+  Priestly in its own follow-up). Without the declaration a single-form holder simply counts as
+  buffed: an upgrade there would spend a reagent and twice the mana for no time. The upgrade aims at
+  a member who supplied its evidence and whom the group spell is confirmed to reach (`IN_RANGE` of
+  `def.grp`), the least time left first; with none in reach it arms nothing (Codex P2 on #122).
+  One group-form holder, a remembered read or an unrecognised name withholds it; a missing
+  member arms it first, as before. After one cast its target holds the group form, so the offer ends
+  on every row: one reagent at most. Only the out-of-combat left `PreClick` and the hint that
+  describes it pass `upgrade`. The rebuild and `PostClick` wire the combat aim with the missing-only
+  rule, so an all-single roster enters a fight with the row unwired, never eight armed Prayers.
+  A host that shows a solo row offers it to a solo player over their own single form too, under the
+  same declaration.
+- **`def.grpDuration`** (r43, #121) — the group form's duration in seconds, only when it differs
+  from the single's `duration`; a number above 0 or nil, checked at `Engine.New`. Read by
+  `GroupOutlasts`, which gates the upgrade above.
 - **`def.coveredBy`** (r38, #95) — spell IDs of stronger auras the client refuses to cast this
   buff over ("A more powerful spell is already active": Might of Stormwind / Warchief's
   Blessing on Fortitude). Host data, like the def's own IDs. `RefreshSpells` resolves them to

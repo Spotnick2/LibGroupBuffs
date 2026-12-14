@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 42
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 43
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -1232,7 +1232,8 @@ do -- Engine ==================================================================
 --     })
 --
 -- A def is { id, snglID, grpID (optional), sngl, grp (enUS fallbacks),
--- duration (seed), ... }; anything else on it is the addon's own. The engine
+-- duration (seed), grpDuration (optional: the group form's, when longer),
+-- ... }; anything else on it is the addon's own. The engine
 -- fills in the localized names, `names` and `hasSingle` / `hasGroup`.
 --
 -- Methods are looked up on every call (shared metatable), so an addon calls
@@ -1303,6 +1304,11 @@ function Engine.New(host)
         -- by its snglID or assignSlot. Checked here so a typo is a load error.
         if def.assign ~= nil and def.assign ~= "owner" and def.assign ~= "targets" then
             Fail("def " .. def.id .. ": assign must be \"owner\", \"targets\" or nil")
+        end
+        -- The group form's duration in seconds, when it differs from the
+        -- single's (r43, #121; see Methods:GroupOutlasts).
+        if def.grpDuration ~= nil and (type(def.grpDuration) ~= "number" or def.grpDuration <= 0) then
+            Fail("def " .. def.id .. ": grpDuration must be a number of seconds above 0, or nil")
         end
         -- Auras that cover this buff (r38, #95): a stronger buff the client
         -- refuses to cast over. See Methods:CoverOf.
@@ -2245,6 +2251,17 @@ function Methods:PickTarget(members, def, anyValid, st, useRefusals)
         or PickCandidate(self, members, def, anyValid, false, st, useRefusals)
 end
 
+-- Whether a def's group form lasts longer than its single form (r43, #121):
+-- the host declares the group form's duration as def.grpDuration, compared
+-- with the seed DurationFor falls back to. Measured on Forever (the owner's
+-- tooltips and the 71346 spell tables): only Shadow Protection, 10 minutes
+-- single against 20 for the Prayer. Declared rather than learned, because a
+-- learned duration knows nothing until both forms have been seen live, and a
+-- host need not store durations at all.
+function Methods:GroupOutlasts(def)
+    return type(def.grpDuration) == "number" and def.grpDuration > (def.duration or 3600)
+end
+
 -- Whether a def's group form covers the whole raid. Defaults to raid, because
 -- every group buff measured on this client does.
 function Methods:IsRaidWide(def)
@@ -2267,8 +2284,40 @@ end
 -- Refreshing early is deliberately NOT offered here. It costs a reagent and
 -- buys little on an hour-long buff; a member who needs topping up individually
 -- is what the single-target click and the popover are for.
-function Methods:PickRaidTarget(members, def, st)
-    local anyMissing = false
+--
+-- One exception, the upgrade (r43, #121), only when `upgrade` is true: when
+-- every castable member who has the buff has it through its SINGLE form, and
+-- the group form lasts longer (GroupOutlasts: the def declares grpDuration),
+-- the group form is offered. On Forever that is Shadow Protection alone: its
+-- singles last 10 minutes and the Prayer 20, so several singles become one
+-- longer Prayer at one reagent. Every other family buff's two forms last an
+-- hour each (measured, #121's correction), where the upgrade would spend a
+-- reagent for no time at all, so there a single-form holder simply counts as
+-- buffed. After that
+-- cast its target holds the group form, which ends the offer on every row, so
+-- one candle is the most it spends. Hence ALL rather than ANY: one member the
+-- cast cannot reach or change (out of range, a refusal) would otherwise keep
+-- eight rows armed at a candle a click. Missing members still arm the click
+-- first, whatever anyone else holds.
+--
+-- Only a pick for a click happening now, out of combat, passes `upgrade`:
+-- RowPreClick's left click and the hint that describes it. The aim the rebuild
+-- and PostClick wire is what a click in COMBAT casts, where PreClick cannot
+-- re-pick, so it keeps the missing-only rule: an all-single roster enters a
+-- fight with the row disarmed, as before, instead of eight armed Prayers.
+--
+-- Only live evidence counts toward it: a single form read this moment, and a
+-- read of the group name alone that says it is not there, so a member who
+-- somehow wears both counts as a group holder. Anything else seen on a member
+-- (the group form, a remembered read, a name not recognised) withholds it.
+function Methods:PickRaidTarget(members, def, st, upgrade)
+    local anyMissing, nSingle, groupSeen = false, 0, false
+    -- The upgrade's own target: a member who supplied its evidence (a live
+    -- single form, no group form) and whom the group spell can reach, the
+    -- least time left first. The generic picker could aim elsewhere: its
+    -- second pass ignores range, and it may prefer a member whose auras could
+    -- not be read at all (Codex P2 on #122).
+    local upUnit, upRem = nil, math.huge
     for _, m in ipairs(members) do
         -- Only somebody we could actually CAST on counts as missing. An
         -- offline or dead member has no buff and cannot be given one, and
@@ -2278,19 +2327,35 @@ function Methods:PickRaidTarget(members, def, st)
         -- exists to stop.
         if self:IsValidTarget(m.unit) then
             local known = st and st.byUnit and st.byUnit[m.unit]
-            local state, cover
+            local rem, state, spell, basis, cover
             if known and known.state then
-                state, cover = known.state, known.covered
+                rem, state, spell, basis, cover = known.rem, known.state, known.spell, known.basis, known.covered
             else
                 local _
-                _, _, state, _, _, cover = MemberState(self, m.unit, def)
+                rem, _, state, spell, basis, cover = MemberState(self, m.unit, def)
             end
             -- A covered member cannot be given it either (#95).
-            if state == ST_MISSING and not cover then anyMissing = true break end
+            if not cover then
+                if state == ST_MISSING then anyMissing = true break end
+                if upgrade and state == ST_HAS then
+                    if basis == "live" and spell ~= nil and spell == def.sngl and def.grp
+                        and lib.API.ReadBuff(m.unit, { def.grp }, self.auraPass) == "NONE" then
+                        nSingle = nSingle + 1
+                        if (rem or 0) < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                            upUnit, upRem = m.unit, rem or 0
+                        end
+                    else
+                        groupSeen = true
+                    end
+                end
+            end
         end
     end
-    if not anyMissing then return nil end
-    return self:PickTarget(members, def, true, st)
+    if anyMissing then return self:PickTarget(members, def, true, st) end
+    if upgrade and nSingle > 0 and not groupSeen and self:GroupOutlasts(def) then
+        return upUnit   -- nil when no single-form holder is in reach
+    end
+    return nil
 end
 
 -- ─── Roster ─────────────────────────────────────────────────────────────────
@@ -2461,7 +2526,7 @@ function Methods:GroupStat(members, def)
             -- are missing it.
             local refused = self:RefusalOf(m.unit, def, state)
             if refused then refusedN = refusedN + 1 end
-            byUnit[m.unit] = { rem = r, state = state, basis = basis,
+            byUnit[m.unit] = { rem = r, state = state, basis = basis, spell = spell,
                                covered = cover, coverRem = coverRem, refused = refused }
             if cover then
                 covered = covered + 1
@@ -4402,8 +4467,11 @@ end
 -- `useRefusals`: PreClick's out-of-combat pick skips members the client just
 -- refused the single form on (#97). The aim wired between clicks never does,
 -- since a click in combat uses it and combat forgets the refusals.
-local function PrimaryPick(engine, r, useRefusals)
-    if r._castMembers then return engine:PickRaidTarget(r._castMembers, r._def) end
+-- `upgrade`: the same two callers let a raid-wide row offer the group form
+-- over a roster holding only the single form (#121, PickRaidTarget). The aim
+-- wired between clicks never does, for the same reason.
+local function PrimaryPick(engine, r, useRefusals, upgrade)
+    if r._castMembers then return engine:PickRaidTarget(r._castMembers, r._def, nil, upgrade) end
     return engine:PickTarget(r._members, r._def, r._groupMode, nil, useRefusals)
 end
 
@@ -4436,7 +4504,7 @@ function Methods:ShowClickHint(row)
         if not spell or not row._members then return nil end
         local unit
         if which == 1 then
-            unit = PrimaryPick(engine, row, true)
+            unit = PrimaryPick(engine, row, true, true)
         else
             unit = engine:PickTarget(row._members, def, false, nil, true)
         end
@@ -4568,7 +4636,9 @@ function Methods:RowPreClick(r, button)
         -- row per subgroup, so it is offered eight times in a full raid; this
         -- re-picks at click time, finds nobody left missing after the first
         -- cast, and clears the spell. Clicks two through eight cast nothing.
-        local unit = PrimaryPick(engine, r, true)
+        -- It is also where an all-single roster is offered the group form
+        -- (#121): out of combat only, so never on the aim a fight inherits.
+        local unit = PrimaryPick(engine, r, true, true)
         r:SetAttribute("spell1", unit and r._primary or nil)
         if unit then r:SetAttribute("unit1", unit) end
     else
