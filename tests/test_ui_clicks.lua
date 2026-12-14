@@ -615,7 +615,10 @@ rh.def("fort").grpDuration = 3600
 H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a group form that lasts as long is no upgrade either")
 
--- The group form lasts longer: the upgrade applies.
+-- The group form lasts longer: the upgrade applies. Its target must be a
+-- single-form holder the group spell is confirmed to reach (the mock answers
+-- range as unknown unless told).
+for i = 1, 10 do WoW.range["raid" .. i] = true end
 rh.def("fort").grpDuration = 7200
 rh.ui:Update()
 fortRows = rowsFor(rh.ui, "fort")
@@ -634,11 +637,22 @@ for i, r in ipairs(fortRows) do
 end
 WoW.inCombat = false
 
--- Out of combat the click offers it, aimed at a castable single holder.
+-- Only single-form holders out of reach: nothing to aim at, so nothing
+-- armed (Codex P2 on #122). The generic picker's second pass would have
+-- aimed out of range anyway.
+for i = 1, 10 do WoW.range["raid" .. i] = false end
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), nil, "no single-form holder in reach: no upgrade")
+for i = 1, 10 do WoW.range["raid" .. i] = true end
+-- The one with the least time left is out of reach: the next one is aimed at.
+WoW.range.raid10 = false
+
+-- Out of combat the click offers it, aimed at a single holder in reach.
 H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "the click casts the group form")
 local upTarget = fortRows[1]:GetAttribute("unit1")
-H.check(type(upTarget) == "string" and upTarget:match("^raid%d+$") ~= nil, "at a raid member: " .. tostring(upTarget))
+H.eq(upTarget, "raid9", "at the single holder in reach with the least time left")
+WoW.range.raid10 = true
 -- PostClick re-wires for combat with the missing-only rule.
 H.runScript(fortRows[1], "PostClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), nil, "PostClick leaves the combat aim unwired")
@@ -680,6 +694,7 @@ H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "and a live read offers it again")
 for i = 1, 10 do WoW.ClearAuras("raid" .. i); WoW.SetAura("raid" .. i, H.NAME.FORT_GROUP, 3600, 3600) end
 rh.def("fort").grpDuration = nil
+for i = 1, 10 do WoW.range["raid" .. i] = nil end
 
 ------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly

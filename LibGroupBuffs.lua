@@ -2312,6 +2312,12 @@ end
 -- (the group form, a remembered read, a name not recognised) withholds it.
 function Methods:PickRaidTarget(members, def, st, upgrade)
     local anyMissing, nSingle, groupSeen = false, 0, false
+    -- The upgrade's own target: a member who supplied its evidence (a live
+    -- single form, no group form) and whom the group spell can reach, the
+    -- least time left first. The generic picker could aim elsewhere: its
+    -- second pass ignores range, and it may prefer a member whose auras could
+    -- not be read at all (Codex P2 on #122).
+    local upUnit, upRem = nil, math.huge
     for _, m in ipairs(members) do
         -- Only somebody we could actually CAST on counts as missing. An
         -- offline or dead member has no buff and cannot be given one, and
@@ -2321,12 +2327,12 @@ function Methods:PickRaidTarget(members, def, st, upgrade)
         -- exists to stop.
         if self:IsValidTarget(m.unit) then
             local known = st and st.byUnit and st.byUnit[m.unit]
-            local state, spell, basis, cover
+            local rem, state, spell, basis, cover
             if known and known.state then
-                state, spell, basis, cover = known.state, known.spell, known.basis, known.covered
+                rem, state, spell, basis, cover = known.rem, known.state, known.spell, known.basis, known.covered
             else
                 local _
-                _, _, state, spell, basis, cover = MemberState(self, m.unit, def)
+                rem, _, state, spell, basis, cover = MemberState(self, m.unit, def)
             end
             -- A covered member cannot be given it either (#95).
             if not cover then
@@ -2335,6 +2341,9 @@ function Methods:PickRaidTarget(members, def, st, upgrade)
                     if basis == "live" and spell ~= nil and spell == def.sngl and def.grp
                         and lib.API.ReadBuff(m.unit, { def.grp }, self.auraPass) == "NONE" then
                         nSingle = nSingle + 1
+                        if (rem or 0) < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                            upUnit, upRem = m.unit, rem or 0
+                        end
                     else
                         groupSeen = true
                     end
@@ -2342,11 +2351,11 @@ function Methods:PickRaidTarget(members, def, st, upgrade)
             end
         end
     end
-    if not anyMissing
-        and not (upgrade and nSingle > 0 and not groupSeen and self:GroupOutlasts(def)) then
-        return nil
+    if anyMissing then return self:PickTarget(members, def, true, st) end
+    if upgrade and nSingle > 0 and not groupSeen and self:GroupOutlasts(def) then
+        return upUnit   -- nil when no single-form holder is in reach
     end
-    return self:PickTarget(members, def, true, st)
+    return nil
 end
 
 -- ─── Roster ─────────────────────────────────────────────────────────────────

@@ -339,7 +339,10 @@ and the like name those sections.
   tables): the two forms of Fortitude, Spirit, Intellect and the Mark last an hour each, and only
   Shadow Protection differs (600 s single, 1200 s Prayer), so only its defs declare it (Buffy, and
   Priestly in its own follow-up). Without the declaration a single-form holder simply counts as
-  buffed: an upgrade there would spend a reagent and twice the mana for no time. One group-form holder, a remembered read or an unrecognised name withholds it; a missing
+  buffed: an upgrade there would spend a reagent and twice the mana for no time. The upgrade aims at
+  a member who supplied its evidence and whom the group spell is confirmed to reach (`IN_RANGE` of
+  `def.grp`), the least time left first; with none in reach it arms nothing (Codex P2 on #122).
+  One group-form holder, a remembered read or an unrecognised name withholds it; a missing
   member arms it first, as before. After one cast its target holds the group form, so the offer ends
   on every row: one reagent at most. Only the out-of-combat left `PreClick` and the hint that
   describes it pass `upgrade`. The rebuild and `PostClick` wire the combat aim with the missing-only

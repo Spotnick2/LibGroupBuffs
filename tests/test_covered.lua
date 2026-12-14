@@ -170,6 +170,7 @@ WoW.SetAura("party2", "Power Word: Fortitude", 3600, 1000)
 st = E:GroupStat(members(), fort)
 H.check(st.allHave, "everyone else buffed: the row is complete")
 H.eq(E:PickRaidTarget(members(), fort, st), nil, "and the raid-wide click goes quiet")
+WoW.range.player, WoW.range.party1, WoW.range.party2 = true, true, true
 H.eq(E:PickRaidTarget(members(), fort), nil, "without st too")
 -- #121: the two uncovered members hold only the single form. With both
 -- forms lasting the same (no grpDuration), they are simply buffed.
@@ -192,6 +193,12 @@ H.eq(st.byUnit.party2.basis, "remembered", "a closed read remembers the single f
 H.secrecy(false)
 H.eq(E:PickRaidTarget(members(), fort, st, true), nil, "a remembered single form withholds the upgrade")
 H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "a live read offers it")
+-- Single-form holders the group spell can't reach give it no target (Codex P2
+-- on #122): nothing is armed rather than a cast aimed out of range.
+WoW.range.party1, WoW.range.party2 = false, false
+H.eq(E:PickRaidTarget(members(), fort, nil, true), nil, "single holders out of reach: no upgrade")
+WoW.range.party2 = true
+H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "the one in reach is the target")
 -- Everyone covered: still nobody, upgrade or not.
 fort = setup()
 fort.grpDuration = 7200
