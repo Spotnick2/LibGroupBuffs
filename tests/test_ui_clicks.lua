@@ -816,6 +816,20 @@ H.runScript(fortRows[1], "PreClick", "LeftButton")
 H.eq(fortRows[1]:GetAttribute("spell1"), nil, "a refused group-name read gives no evidence")
 lib.API.ReadBuff = realRead
 
+-- The refresh aims at the member whose GROUP form is running out (Codex P3
+-- on #124): raid3's short single sits under a fresh Prayer, raid5's Prayer
+-- has 500 s left. Read single-first, raid3 would look like the lowest.
+WoW.ClearAuras("raid3")
+WoW.SetAura("raid3", H.NAME.FORT_SINGLE, 1800, 30)
+WoW.SetAura("raid3", H.NAME.FORT_GROUP, 3600, 3500)
+WoW.ClearAuras("raid5")
+WoW.SetAura("raid5", H.NAME.FORT_GROUP, 3600, 500)
+H.runScript(fortRows[1], "PreClick", "LeftButton")
+H.eq(fortRows[1]:GetAttribute("spell1"), H.NAME.FORT_GROUP, "a group form at 500 s is refreshed")
+H.eq(fortRows[1]:GetAttribute("unit1"), "raid5", "aimed at its holder, not at a short single under a fresh Prayer")
+WoW.ClearAuras("raid5")
+WoW.SetAura("raid5", H.NAME.FORT_GROUP, 3600, 3600)
+
 -- The hint follows the clock with the mouse resting on the row: nothing else
 -- tells it a group form just dropped under ten minutes.
 WoW.ClearAuras("raid3")
@@ -921,6 +935,29 @@ H.check(WoW.tooltipText():find("Prayer of Fortitude on", 1, true) ~= nil,
     "and the rebuild redrew the hint under the mouse: " .. WoW.tooltipText())
 WoW.mouseOver[solo] = nil
 H.runScript(solo, "OnLeave")
+
+-- Leaving the party: its rebuild is queued 0.35 s later, and a click in
+-- between must not cast the Prayer on the player alone (Codex P2 on #124).
+sh.ui:UpdatePopover(joined, joined._members, joined._def)
+local jpr = sh.ui.popRows[1]
+H.eq(jpr._unit, "player", "the popover's first row is the player")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_GROUP, "in the party the popover's left click is the Prayer")
+WoW.groupMembers = 0
+WoW.RemoveUnit("party1")
+WoW.RemoveUnit("party2")
+H.eq(sh.ui.soloLayout, false, "no rebuild yet: the layout still says party")
+local leftTip = soloHint(joined)
+H.check(leftTip:find("Power Word: Fortitude on Karuzo", 1, true) ~= nil and not leftTip:find("Prayer", 1, true),
+    "the hint already names the single form: " .. leftTip)
+H.runScript(joined, "PreClick", "LeftButton")
+H.eq(joined:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "a click before the rebuild casts the single form")
+H.eq(joined:GetAttribute("unit1"), "player", "on the player")
+H.runScript(joined, "PostClick", "LeftButton")
+H.eq(joined:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and PostClick re-arms the single form")
+H.runScript(jpr, "PreClick", "LeftButton")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "the open popover's click casts the single form too")
+H.runScript(jpr, "PostClick", "LeftButton")
+H.eq(jpr:GetAttribute("spell1"), H.NAME.FORT_SINGLE, "and its PostClick re-arms it")
 
 ------------------------------------------------------------
 -- A party-scope group buff keeps the old behaviour exactly

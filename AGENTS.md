@@ -347,6 +347,11 @@ and the like name those sections.
     and its range dot. Such a row is an ordinary single-target row (no `_castMembers`). A host
     calling `ClickSpells(def)` gets the answer it always had. The end of a live rebuild redraws the
     hint under the mouse, since joining a group turns the click back into the group form.
+    Leaving a group queues its rebuild 0.35 s later, so the out-of-combat click paths ask again
+    (`ui:SoloNow()`: the layout's answer, or not in a group right now): the row's `PreClick`,
+    `PostClick` and hint (`LiveLeft`), and the popover's `PreClick` and `PostClick`. Only that
+    direction is corrected: a click just after joining casts the stale single form, which costs
+    nothing (Codex P2 on #124).
   - The option governs the raid-wide **left** click only. The right click always casts the least
     time left, a group-only def's included (it casts the group spell). `RespectsDuration` reads it
     at every pick: a host that changes it calls `ui:ScheduleRefresh()` for the wired aim.
@@ -357,7 +362,9 @@ and the like name those sections.
     left, confirmed `IN_RANGE` of `def.grp` (one out of reach would keep every row armed), on a
     **live** read. It is the GROUP form's time that counts, the one the cast renews: a member with
     both forms is judged on the group one, a single-only member on its own time, and a refused
-    group-name read counts for nothing. It is never wired, since no rebuild runs when a timer
+    group-name read counts for nothing. It aims at the qualifying member with the least group form
+    left, not at `PickTarget`'s pick, which reads the single form first (Codex P3 on #124). It is
+    never wired, since no rebuild runs when a timer
     crosses it; the hovered hint is redrawn on the half-second tick out of combat for that reason.
   - **The upgrade (r43, #121):** `PickRaidTarget(members, def, st, atClick)` with
     `atClick` also arms when every castable, uncovered member who has the buff holds only its

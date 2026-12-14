@@ -2340,6 +2340,11 @@ Engine.REFRESH_SEC = REFRESH_SEC
 
 function Methods:PickRaidTarget(members, def, st, atClick)
     local anyMissing, nSingle, groupSeen, anyLow = false, 0, false, false
+    -- The refresh's own target: the qualifying member with the least group
+    -- form left. PickTarget reads the single form first, so it would rank a
+    -- member with a short single under a fresh group form above the one
+    -- whose group form is actually running out (Codex P3 on #124).
+    local lowUnit, lowRem = nil, math.huge
     for _, m in ipairs(members) do
         -- Only somebody we could actually CAST on counts as missing. An
         -- offline or dead member has no buff and cannot be given one, and
@@ -2380,16 +2385,17 @@ function Methods:PickRaidTarget(members, def, st, atClick)
                     if renewRem and renewRem < REFRESH_SEC
                         and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
                         anyLow = true
+                        if renewRem < lowRem then lowUnit, lowRem = m.unit, renewRem end
                     end
                 end
             end
         end
     end
-    if not anyMissing and not (atClick
-        and (anyLow or (nSingle > 0 and not groupSeen and self:GroupOutlasts(def)))) then
-        return nil
+    if anyMissing or (atClick and nSingle > 0 and not groupSeen and self:GroupOutlasts(def)) then
+        return self:PickTarget(members, def, true, st)
     end
-    return self:PickTarget(members, def, true, st)
+    if atClick and anyLow then return lowUnit end
+    return nil
 end
 
 -- ─── Roster ─────────────────────────────────────────────────────────────────
@@ -4427,6 +4433,11 @@ function Methods:PopRowPreClick(pr)
     if not self.engine:IsValidTarget(pr._unit) then
         pr:SetAttribute("spell1", nil)
         pr:SetAttribute("spell2", nil)
+    elseif pr._def and not self.soloLayout and self:SoloNow() then
+        -- Left the group since the popover was wired (Codex P2 on #124).
+        local primary, secondary = self.engine:ClickSpells(pr._def, true)
+        pr:SetAttribute("spell1", primary)
+        pr:SetAttribute("spell2", secondary)
     end
 end
 
@@ -4438,7 +4449,7 @@ function Methods:PopRowPostClick(pr)
         -- Same rule as the main rows: do not re-arm a click aimed at someone
         -- dead, offline or gone.
         local valid = self.engine:IsValidTarget(pr._unit)
-        local primary, secondary = self.engine:ClickSpells(df, self.soloLayout)
+        local primary, secondary = self.engine:ClickSpells(df, self:SoloNow())
         pr:SetAttribute("spell1", valid and primary or nil)
         pr:SetAttribute("spell2", valid and secondary or nil)
     end
@@ -4546,6 +4557,31 @@ local function PrimaryPick(ui, r, useRefusals, atClick)
     return ui.engine:PickTarget(r._members, r._def, r._groupMode, nil, useRefusals)
 end
 
+-- Solo, for what a click made NOW should cost (Codex P2 on #124). The rebuild
+-- decided soloLayout, but leaving a party queues that rebuild 0.35 s later,
+-- and a click in between must not cast the group form on the player alone.
+-- Only that direction: joining a group before the rebuild casts the stale
+-- single form, which costs nothing.
+function Methods:SoloNow()
+    if self.soloLayout then return true end
+    return not self.previewGroups and GetNumGroupMembers() == 0
+end
+
+-- The row's left click, spell and target, decided now, out of combat. The
+-- row's own when the layout still holds; the single form, aimed as any
+-- single-target row aims, when the player has left the group since.
+local function LiveLeft(ui, r, useRefusals, atClick)
+    local spell, def = r._primary, r._def
+    if not spell then return nil end
+    if def.grp and spell == def.grp and ui:SoloNow() then
+        local live = ui.engine:ClickSpells(def, true)
+        if live ~= spell then
+            return live, ui.engine:PickTarget(r._members, def, false, nil, useRefusals)
+        end
+    end
+    return spell, PrimaryPick(ui, r, useRefusals, atClick)
+end
+
 function Methods:ShowClickHint(row)
     local def = row and row._def
     if not def then return end
@@ -4563,7 +4599,11 @@ function Methods:ShowClickHint(row)
     OwnTooltip(row, side, (side == "ANCHOR_RIGHT") and TIP_GAP or -TIP_GAP)
     -- What the left click casts (solo, the single form: #123), whether or not
     -- it has a target right now.
-    GameTooltip:SetText(row._primary or (def.hasGroup and def.grp or def.sngl), 0.62, 0.85, 1.0)
+    local title = row._primary
+    if title and def.grp and title == def.grp and not InCombatLockdown() and self:SoloNow() then
+        title = self.engine:ClickSpells(def, true)
+    end
+    GameTooltip:SetText(title or (def.hasGroup and def.grp or def.sngl), 0.62, 0.85, 1.0)
 
     -- Resolve each click the way the click itself resolves it. Out of combat
     -- PreClick picks again at click time, so the wired attributes are NOT the
@@ -4577,7 +4617,7 @@ function Methods:ShowClickHint(row)
         if not spell or not row._members then return nil end
         local unit
         if which == 1 then
-            unit = PrimaryPick(self, row, true, true)
+            spell, unit = LiveLeft(self, row, true, true)
         else
             unit = engine:PickTarget(row._members, def, false, nil, true)
         end
@@ -4714,8 +4754,8 @@ function Methods:RowPreClick(r, button)
         -- where an all-single roster is offered the group form (#121), and a
         -- group form under ten minutes a refresh (#123): out of combat only,
         -- so never on the aim a fight inherits.
-        local unit = PrimaryPick(self, r, true, true)
-        r:SetAttribute("spell1", unit and r._primary or nil)
+        local spell, unit = LiveLeft(self, r, true, true)
+        r:SetAttribute("spell1", unit and spell or nil)
         if unit then r:SetAttribute("unit1", unit) end
     else
         if not r._secondary then
@@ -4738,9 +4778,9 @@ function Methods:RowPostClick(r)
     local df, ms = r._def, r._members
     if not df or not ms then return end
     local engine = self.engine
-    local pUnit = r._primary   and PrimaryPick(self, r) or nil
+    local pSpell, pUnit = LiveLeft(self, r)
     local sUnit = r._secondary and engine:PickTarget(ms, df, false) or nil
-    r:SetAttribute("spell1", pUnit and r._primary or nil)
+    r:SetAttribute("spell1", pUnit and pSpell or nil)
     r:SetAttribute("unit1",  pUnit or "player")
     r:SetAttribute("spell2", sUnit and r._secondary or nil)
     r:SetAttribute("unit2",  sUnit or "player")
