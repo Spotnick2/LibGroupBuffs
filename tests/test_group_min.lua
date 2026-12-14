@@ -247,6 +247,25 @@ for i, pr in ipairs(ui.popRows) do
 end
 H.eq(ui.pop.hdrTxt:GetText(), GRP, "and the header with them")
 
+-- A popover an r44 copy opened has no def of its own until r45's first
+-- rebuild; its first click must still cast (Codex P2 on #128).
+ui.pop._def = nil
+H.runScript(pr1, "PreClick", "LeftButton")
+H.eq(pr1:GetAttribute("spell1"), GRP, "an r44-built popover's first click under r45 still casts")
+ui:SyncPopover()
+H.eq(ui.pop.hdrTxt:GetText(), GRP, "and the tick still syncs it from the anchor row")
+
+-- A button disarmed out of combat (a dead member) stays disarmed in combat,
+-- and its range dot must not show it castable (Codex P3 on #128).
+local pr2 = ui.popRows[2]
+pr2:SetAttribute("spell1", nil)
+WoW.inCombat = true
+ui:ApplyPopRowVisuals(pr2)
+H.eq(pr2.rangeTxt:GetText(), "?", "in combat a disarmed button's range dot is unknown, not in range")
+ui:ApplyPopRowVisuals(pr1)
+H.eq(pr1.rangeTxt:GetText(), "R", "while an armed one in range shows R")
+WoW.inCombat = false
+
 ------------------------------------------------------------
 -- Who counts
 ------------------------------------------------------------

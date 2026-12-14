@@ -3854,10 +3854,16 @@ function Methods:ApplyPopRowVisuals(pr)
     -- The range dot describes the spell the LEFT click casts: a group spell
     -- can reach further than the single form, so the single spell's range
     -- would mark members out of reach that the group spell lands on fine.
-    -- In combat that is what the button carries; out of combat the popover's
-    -- one decision (#126), which the tick also writes to every button.
-    local primarySpell = (InCombatLockdown() and pr:GetAttribute("spell1"))
-        or self.popLeft or engine:ClickSpells(def, self.soloLayout)
+    -- In combat that is what the button carries, nothing included: a button
+    -- disarmed for a dead member stays disarmed after a combat rez, and its
+    -- dot says so (Codex P3 on #128). Out of combat, the popover's one
+    -- decision (#126), which the tick also writes to every button.
+    local primarySpell
+    if InCombatLockdown() then
+        primarySpell = pr:GetAttribute("spell1")
+    else
+        primarySpell = self.popLeft or engine:ClickSpells(def, self.soloLayout)
+    end
     local range = lib.API.SpellRange(unit, primarySpell)
     local dur = engine:DurationFor(def, buffDur, spell)
     local pct = has and UI.Pct(rem, dur) or 0
@@ -4694,11 +4700,18 @@ function Methods:LeftChoice(r, atClick, useRefusals, solo)
     return spell, self.engine:PickTarget(r._members, def, false, nil, useRefusals)
 end
 
+-- The open popover's def. A popover an r44 copy opened has none of its own
+-- until the first r45 rebuild: its anchor row's (Codex P2 on #128).
+local function PopDef(pop)
+    if not pop then return nil end
+    return pop._def or (pop._anchorRow and pop._anchorRow._def)
+end
+
 -- What an open popover's left clicks cast: its anchor row's form, decided
 -- now. The target is always the member the player points at.
 function Methods:PopLeftSpell(solo)
     local pop = self.pop
-    local def = pop and pop._def
+    local def = PopDef(pop)
     if not def then return nil end
     local r = pop._anchorRow
     local raidList = r and r._def == def and RaidListOf(r) or nil
@@ -4712,7 +4725,8 @@ end
 function Methods:SyncPopover()
     if self.previewGroups or InCombatLockdown() then return end
     local pop = self.pop
-    if not (pop and pop:IsShown() and pop._def) then return end
+    local def = PopDef(pop)
+    if not (def and pop:IsShown()) then return end
     local left = self:PopLeftSpell(self:SoloNow())
     self.popLeft = left
     for _, pr in ipairs(self.popRows) do
@@ -4721,14 +4735,14 @@ function Methods:SyncPopover()
             if pr:GetAttribute("spell1") ~= want then pr:SetAttribute("spell1", want) end
         end
     end
-    pop.hdrTxt:SetText(left or pop._def.sngl)
+    pop.hdrTxt:SetText(left or def.sngl)
 end
 
 -- In combat nothing can be rewired, so the header names what the buttons
 -- carry: one form when they agree, both when they do not.
 function Methods:PopHeaderFromWiring()
     local pop = self.pop
-    local def = pop and pop._def
+    local def = PopDef(pop)
     if self.previewGroups or not def then return end
     local first, mixed = nil, false
     for _, pr in ipairs(self.popRows) do
