@@ -160,7 +160,7 @@ and the like name those sections.
   per buff, the per-member popover, drag handle, close button, reagent footer and ticker. Host
   seams: `owner`, `title`, `version`, `appearance()` (icon and colour overrides — Wildly's orange
   header, Magely's per-spec colours), `unknownClassIcon`, `footerItems()` (data, not frames), config
-  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`, `buffDuration` (r44)), position/visibility storage
+  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`, `buffDuration` (r44), `groupMin` (r45)), position/visibility storage
   (`getPos` returning `pos, whyNil`, `setPos`, `setVisible`), `onCloseDeferred(ui, manual)`, and `onLayout` /
   `onVisibility` / `onTick` / `onAppearance` for a companion pane such as Magely's cooldowns.
   Contracts:
@@ -349,7 +349,7 @@ and the like name those sections.
     hint under the mouse, since joining a group turns the click back into the group form.
     Leaving a group queues its rebuild 0.35 s later, so the out-of-combat click paths ask again
     (`ui:SoloNow()`: the layout's answer, or not in a group right now): the row's `PreClick`,
-    `PostClick` and hint (`LiveLeft`), and the popover's `PreClick` and `PostClick`. Only that
+    `PostClick` and hint (`LeftChoice` since r45), and the popover's `PreClick` and `PostClick`. Only that
     direction is corrected: a click just after joining casts the stale single form, which costs
     nothing (Codex P2 on #124).
   - The option governs the raid-wide **left** click only. The right click always casts the least
@@ -382,6 +382,32 @@ and the like name those sections.
     offer ends on every row: one reagent at most. The rebuild and `PostClick` wire the combat aim
     with the missing-only rule, so an all-single roster enters a fight with the row unwired, never
     eight armed Prayers.
+  - **The group form's threshold (r45, #126, a player's request):** the UI host's optional
+    `groupMin()`, read at every decision (`ui:GroupMin()`). Absent: r44. `false` or `0`: **never**
+    the group form. A number N: the group form only when **at least N members need it**. Below
+    that, and under never, the left click casts the free single form. It applies only where the
+    left click would be the group form (after the solo rule, so never also keeps Shadow
+    Protection's single form), on a raid-wide row, with a known single form.
+    - **Who needs it** (`Engine:GroupNeeders(members, def)`): each member counts once, on positive
+      live evidence only: castable, `IN_RANGE` of `def.grp`, a cover read **this call** saying no
+      covering aura (`CoverOf`'s third return, `live`), the buff itself read live, and one of:
+      missing; single-only when `GroupOutlasts`; a group form (or single-only form) under
+      `REFRESH_SEC`. BLOCKED, UNKNOWN and remembered reads never count. It does not depend on
+      `buffDuration`: reaching N only permits r44's decision, so under Buff Duration the row may
+      still be quiet.
+    - **One decision** (`ui:LeftForm`, then `ui:LeftChoice` for the target): the group form keeps
+      r44's aim (`RaidPick`); the single form is a top-up inside the **clicked row's** own members.
+      The rebuild, the row's `PreClick`, `PostClick` and the hint all use it. The row keeps its
+      raid-wide list as `_raidList` whatever its form, so the threshold can flip either way
+      between rebuilds; `_castMembers` keeps r44's meaning, and is the fallback for a row an r44
+      copy built (Codex F6).
+    - **Time and the popover:** time or range alone can flip the count. Out of combat the
+      half-second tick redraws the hovered hint and, for an open popover, writes the anchor row's
+      form to its header, its range dots and **every button's `spell1`** in one pass
+      (`ui:SyncPopover`; a button's `PostClick` runs it too), so the header and the buttons agree
+      when a fight starts (Codex F7). In combat nothing is rewired: the hint's title reads the
+      row's wired `spell1`, a range dot its button's, and the popover's header names both forms
+      when its buttons disagree.
 - **`def.grpDuration`** (r43, #121) — the group form's duration in seconds, only when it differs
   from the single's `duration`; a number above 0 or nil, checked at `Engine.New`. Read by
   `GroupOutlasts`, which gates the upgrade above and the solo click below.
