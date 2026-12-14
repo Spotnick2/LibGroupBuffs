@@ -1232,7 +1232,8 @@ do -- Engine ==================================================================
 --     })
 --
 -- A def is { id, snglID, grpID (optional), sngl, grp (enUS fallbacks),
--- duration (seed), ... }; anything else on it is the addon's own. The engine
+-- duration (seed), grpDuration (optional: the group form's, when longer),
+-- ... }; anything else on it is the addon's own. The engine
 -- fills in the localized names, `names` and `hasSingle` / `hasGroup`.
 --
 -- Methods are looked up on every call (shared metatable), so an addon calls
@@ -1303,6 +1304,11 @@ function Engine.New(host)
         -- by its snglID or assignSlot. Checked here so a typo is a load error.
         if def.assign ~= nil and def.assign ~= "owner" and def.assign ~= "targets" then
             Fail("def " .. def.id .. ": assign must be \"owner\", \"targets\" or nil")
+        end
+        -- The group form's duration in seconds, when it differs from the
+        -- single's (r43, #121; see Methods:GroupOutlasts).
+        if def.grpDuration ~= nil and (type(def.grpDuration) ~= "number" or def.grpDuration <= 0) then
+            Fail("def " .. def.id .. ": grpDuration must be a number of seconds above 0, or nil")
         end
         -- Auras that cover this buff (r38, #95): a stronger buff the client
         -- refuses to cast over. See Methods:CoverOf.
@@ -2245,6 +2251,17 @@ function Methods:PickTarget(members, def, anyValid, st, useRefusals)
         or PickCandidate(self, members, def, anyValid, false, st, useRefusals)
 end
 
+-- Whether a def's group form lasts longer than its single form (r43, #121):
+-- the host declares the group form's duration as def.grpDuration, compared
+-- with the seed DurationFor falls back to. Measured on Forever (the owner's
+-- tooltips and the 71346 spell tables): only Shadow Protection, 10 minutes
+-- single against 20 for the Prayer. Declared rather than learned, because a
+-- learned duration knows nothing until both forms have been seen live, and a
+-- host need not store durations at all.
+function Methods:GroupOutlasts(def)
+    return type(def.grpDuration) == "number" and def.grpDuration > (def.duration or 3600)
+end
+
 -- Whether a def's group form covers the whole raid. Defaults to raid, because
 -- every group buff measured on this client does.
 function Methods:IsRaidWide(def)
@@ -2285,9 +2302,14 @@ end
 -- refresh nobody saw, and must not spend a reagent.
 --
 -- The upgrade (r43, #121): when
--- every castable member who has the buff has it through its SINGLE form, the
--- group form is offered. Two 30-minute Fortitudes become one 60-minute Prayer
--- at one reagent, and the window used to say "nothing to buff". After that
+-- every castable member who has the buff has it through its SINGLE form, and
+-- the group form lasts longer (GroupOutlasts: the def declares grpDuration),
+-- the group form is offered. On Forever that is Shadow Protection alone: its
+-- singles last 10 minutes and the Prayer 20, so several singles become one
+-- longer Prayer at one reagent. Every other family buff's two forms last an
+-- hour each (measured, #121's correction), where the upgrade would spend a
+-- reagent for no time at all, so there a single-form holder simply counts as
+-- buffed. After that
 -- cast its target holds the group form, which ends the offer on every row, so
 -- one candle is the most it spends. Hence ALL rather than ANY: one member the
 -- cast cannot reach or change (out of range, a refusal) would otherwise keep
@@ -2357,7 +2379,8 @@ function Methods:PickRaidTarget(members, def, st, atClick)
             end
         end
     end
-    if not anyMissing and not (atClick and (anyLow or (nSingle > 0 and not groupSeen))) then
+    if not anyMissing and not (atClick
+        and (anyLow or (nSingle > 0 and not groupSeen and self:GroupOutlasts(def)))) then
         return nil
     end
     return self:PickTarget(members, def, true, st)

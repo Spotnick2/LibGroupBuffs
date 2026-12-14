@@ -69,6 +69,20 @@ H.check(not ok and tostring(err):find("coveredBy must be a list"), "a string is 
 ok, err = newWith({ "Might of Stormwind" })
 H.check(not ok and tostring(err):find("spell IDs"), "a list of names is refused: " .. tostring(err))
 
+-- grpDuration (r43, #121): the group form's seconds, when longer.
+local function newWithGrp(grpDuration)
+    return pcall(lib.Engine.New, {
+        bucketSize = 8,
+        defs = { { id = "shadow", snglID = 976, duration = 600, grpDuration = grpDuration } },
+    })
+end
+H.check(newWithGrp(nil), "no grpDuration is fine")
+H.check(newWithGrp(1200), "Shadow Protection's 1200 is fine")
+ok, err = newWithGrp("1200")
+H.check(not ok and tostring(err):find("grpDuration must be"), "a string is refused: " .. tostring(err))
+ok, err = newWithGrp(0)
+H.check(not ok and tostring(err):find("grpDuration must be"), "zero is refused: " .. tostring(err))
+
 ------------------------------------------------------------
 -- Names come from the IDs
 ------------------------------------------------------------
@@ -157,8 +171,14 @@ st = E:GroupStat(members(), fort)
 H.check(st.allHave, "everyone else buffed: the row is complete")
 H.eq(E:PickRaidTarget(members(), fort, st), nil, "and the raid-wide click goes quiet")
 H.eq(E:PickRaidTarget(members(), fort), nil, "without st too")
--- #121: the two uncovered members hold only the single form, so the click
--- made now may offer the group form, at one of them, never the covered one.
+-- #121: the two uncovered members hold only the single form. With both
+-- forms lasting the same (no grpDuration), they are simply buffed.
+H.eq(E:PickRaidTarget(members(), fort, st, true), nil, "equal durations: no upgrade")
+H.check(not E:GroupOutlasts(fort), "a def without grpDuration does not outlast")
+-- When the group form lasts longer, the click made now may offer it, at one
+-- of them, never the covered one.
+fort.grpDuration = 7200
+H.check(E:GroupOutlasts(fort), "7200 over 3600 outlasts")
 H.eq(E:PickRaidTarget(members(), fort, st, true), "party2",
     "the upgrade offers the group form at an uncovered single-form member")
 H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "without st too")
@@ -174,6 +194,7 @@ H.eq(E:PickRaidTarget(members(), fort, st, true), nil, "a remembered single form
 H.eq(E:PickRaidTarget(members(), fort, nil, true), "party2", "a live read offers it")
 -- Everyone covered: still nobody, upgrade or not.
 fort = setup()
+fort.grpDuration = 7200
 for _, u in ipairs({ "player", "party1", "party2" }) do
     WoW.SetAura(u, "Warchief's Blessing", 7200, 5000, WARCHIEF)
 end
