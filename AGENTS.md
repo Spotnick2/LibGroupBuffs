@@ -182,6 +182,15 @@ and the like name those sections.
     and minimize buttons. `SetPreview` hides both and moves that edge to the
     window's (`TitleRight`), so "<title> [Test]" stays on one line; leaving the
     preview gives the room back.
+    **The preview shows above the Settings panel (r46, #131):** the live window and
+    popover sit at `LOW` (#65), under bags and the Settings panel (`HIGH`), so a
+    preview started from a host's Options page drew underneath it. `WindowStrata`
+    answers `DIALOG` while `previewGroups` is set: `SetPreview` applies it at once and
+    every rebuild applies it again, so the end gives `LOW` back at once and an older
+    library's window takes it on its first rebuild. A preview has no secure action
+    to protect (`SetPreview` disarms every button), and both writes run only out of
+    combat (`SetPreview` refuses in combat, rebuilds wait for its end). Where the
+    preview sits is still the window's saved position.
     Companion hosts must honor `IsMinimized()` in `onLayout` before opting in; existing
     visibility/tick contracts remain unchanged. Header position is normalized to a top
     anchor on layout transitions and minimized drag saves, so resizing preserves it.

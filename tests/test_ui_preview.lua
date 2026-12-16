@@ -231,4 +231,79 @@ do
     plain.ui:SetPreview(nil)
 end
 
+-- #131: a preview shows above the Settings panel (HIGH), so a host can start
+-- one from its Options page. The live window stays at LOW (#65), and the
+-- preview's end gives LOW back, at once and at every rebuild after it.
+do
+    local RANK = { BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4, DIALOG = 5,
+        FULLSCREEN = 6, FULLSCREEN_DIALOG = 7, TOOLTIP = 8 }
+    local function layers(u) return u.main:GetFrameStrata(), u.pop:GetFrameStrata() end
+    local function above(u, what)
+        local m, p = layers(u)
+        H.check(RANK[m] > RANK.HIGH and RANK[p] > RANK.HIGH,
+            what .. ": window and popover above the Settings panel (" .. m .. ", " .. p .. ")")
+    end
+    local function low(u, what)
+        local m, p = layers(u)
+        H.check(m == "LOW" and p == "LOW", what .. ": window and popover at LOW (" .. m .. ", " .. p .. ")")
+    end
+
+    local h = H.PriestUI({ minimizable = true })
+    h.engine:RefreshSpells()
+    local u = h.ui
+    local other = H.PriestUI({})
+    other.engine:RefreshSpells()
+    u:Update(); other.ui:Update()
+    low(u, "live")
+
+    H.eq(u:SetPreview(5), true, "preview on")
+    above(u, "the preview, before any rebuild")
+    low(other.ui, "another host's window")
+    u:Update()
+    above(u, "the preview, rebuilt")
+    H.runScript(H.ActiveRows(u)[1], "OnEnter")
+    H.check(u.pop:IsShown(), "the preview's popover opens")
+    H.check(u.pop:GetFrameLevel() > u.main:GetFrameLevel(), "above the window, in the preview's layer")
+    -- A rebuild during the preview raises it again, whatever lowered it.
+    u.main:SetFrameStrata("LOW"); u.pop:SetFrameStrata("LOW")
+    u:Update()
+    above(u, "a rebuild during the preview")
+    u:SetPreview(8); u:Update()
+    above(u, "the other size")
+
+    -- In combat the preview's end is refused, and nothing moves.
+    WoW.inCombat = true
+    WoW.blockedCalls = {}
+    H.eq(u:SetPreview(nil), false, "the end is refused in combat")
+    u:Update()
+    above(u, "a refused end")
+    H.eq(#WoW.blockedCalls, 0, "touching no protected frame")
+    WoW.inCombat = false
+
+    H.eq(u:SetPreview(nil), true, "preview off")
+    low(u, "the end, before any rebuild")
+    u:Update()
+    low(u, "the end, rebuilt")
+    -- The rebuild after the end lowers it, whatever left it raised.
+    u.main:SetFrameStrata("DIALOG"); u.pop:SetFrameStrata("DIALOG")
+    u:Update()
+    low(u, "a rebuild after the end")
+
+    -- A preview asked for in combat is refused and leaves the live layer.
+    WoW.inCombat = true
+    H.eq(u:SetPreview(5), false, "a preview is refused in combat")
+    u:Update()
+    low(u, "a refused preview")
+    WoW.inCombat = false
+
+    -- A preview set before the window is first built takes its layer then.
+    local fresh = H.PriestUI({})
+    fresh.engine:RefreshSpells()
+    H.eq(fresh.ui:SetPreview(5), true, "a preview before the first build")
+    fresh.ui:Update()
+    above(fresh.ui, "the first build in a preview")
+    fresh.ui:SetPreview(nil); fresh.ui:Update()
+    low(fresh.ui, "and its end")
+end
+
 H.done("ui preview")
