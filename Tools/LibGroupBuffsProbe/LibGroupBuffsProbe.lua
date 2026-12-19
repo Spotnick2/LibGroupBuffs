@@ -1381,7 +1381,9 @@ local REACH_DEFS = {
     DRUID = { id = "motw", snglID = 1126, grpID = 21849, sngl = "Mark of the Wild", grp = "Gift of the Wild" },
 }
 local MATE = "party1"
-local reach = { casts = 0 }     -- { casts, at, yards, visible, target, seen } of this run
+-- This run's { casts, at, yards, visible, target } of the last group cast,
+-- { seen, lastVisible, flip } of UnitIsVisible, and { far } the far cast.
+local reach = { casts = 0 }
 
 local function reachDef()
     local ok, _, class = pcall(UnitClass, "player")
@@ -1406,10 +1408,16 @@ local function yardsText(unit)
     return d and string.format("%.1f yd", d) or ("distance " .. tostring(why))
 end
 
--- Log each change of UnitIsVisible with the distance it was seen at. Called
--- from every poll, so about once a second.
+-- Log each change of UnitIsVisible with the distance it was seen at, and keep
+-- the first loss: the last distance it was true at, the first it was false
+-- at. Called from every poll, so about once a second.
 local function watchVisible()
     local v = try("UnitIsVisible", MATE)
+    if v == "true" then
+        reach.lastVisible = yardsText(MATE)
+    elseif v == "false" and reach.seen == "true" and not reach.flip then
+        reach.flip = "last visible at " .. reach.lastVisible .. ", first not visible at " .. yardsText(MATE)
+    end
     if reach.seen ~= v then
         say("REACH visible " .. tostring(reach.seen) .. " -> " .. v .. " at " .. yardsText(MATE))
         reach.seen = v
@@ -1489,15 +1497,20 @@ end
 -- Wait for a fresh group cast, then say whether it reached the member: the
 -- buff on them, or 5 s without it. Nothing from an earlier visit counts.
 -- A member who isn't visible may hold auras the client can't read, so the far
--- cast is settled by the read after they walk back, not by this one.
-local function reachCastStep(step)
+-- cast is settled by the read after they walk back, not by this one. `far`
+-- keeps that cast for it: whether it was seen, on a member without the buff.
+-- A timeout or Done leaves none (Codex P2 on #139).
+local function reachCastStep(step, far)
     local base, had
     step.wait = function()
         local def = reachDef()
         if not def then return false, "no group buff for this class" end
         watchVisible()
         local holds = auraNameRead(MATE, def.grp)
-        if base == nil then base = reach.casts end
+        if base == nil then
+            base = reach.casts
+            if far then reach.far = nil end
+        end
         if reach.casts <= base then
             had = holds
             return false, "cast " .. def.grp .. " (" .. yardsText(MATE) .. ")"
@@ -1514,16 +1527,45 @@ local function reachCastStep(step)
         end
         what = what .. " at " .. reach.yards .. ", visible=" .. reach.visible .. ", had a target=" .. reach.target
         say("REACH cast: " .. what)
+        if far then reach.far = { tested = had == "nil", yards = reach.yards } end
         return true, what
     end
     step.leave = function() base, had = nil, nil end
     return step
 end
 
+-- How far the walk for UnitIsVisible goes before giving up.
+local VISIBLE_LIMIT = 400
+
+local function visibleWalk()
+    watchVisible()
+    if reach.flip then return true, reach.flip end
+    if reach.seen == "false" then return true, "INCONCLUSIVE: not visible already, the change wasn't seen" end
+    local d, why = yardsTo(MATE)
+    if d and d >= VISIBLE_LIMIT then return true, string.format("still visible at %.0f yd, the limit", d) end
+    return false, "visible=" .. tostring(reach.seen) .. ", "
+        .. (d and string.format("%.0f yd", d) or "distance " .. tostring(why))
+end
+
+-- What the far cast did, read once they are back. Only a cast that was seen,
+-- on a member who didn't hold the buff, and a read that answers, say anything.
+local function farVerdict()
+    local def = reachDef()
+    local far = reach.far
+    if not def then return "INCONCLUSIVE: no group buff for this class" end
+    if not far then return "INCONCLUSIVE: no far cast was seen" end
+    if not far.tested then return "INCONCLUSIVE: they held the buff before the far cast" end
+    local holds = auraNameRead(MATE, def.grp)
+    if holds == "aura" then return "LANDED, cast at " .. far.yards end
+    if holds ~= "nil" then return "INCONCLUSIVE: the buff reads " .. holds end
+    if try("UnitIsVisible", MATE) ~= "true" then return "INCONCLUSIVE: they aren't visible yet" end
+    return "DID NOT LAND, cast at " .. far.yards
+end
+
 Probe:Steps("reach", {
-    rev = 1,
+    rev = 2,
     title = "What says a group buff reaches somebody (#138)",
-    { text = "On your PRIEST (a Mage or Druid with the group buff works too), out of combat, in the open world, in a party of two with your other account. You need 3 reagents for the group buff. No Camp Benefits on either character. Press Start.",
+    { text = "On your PRIEST (a Mage or Druid with the group buff works too), out of combat, in the open world (a dungeon gives no distances), in a party of two with your other account. You need 3 reagents for the group buff. No Camp Benefits on either character. Press Start.",
       button = "Start", run = function()
           reach = { casts = 0, on = true }
           local def = reachDef()
@@ -1558,7 +1600,9 @@ Probe:Steps("reach", {
     placeStep({ text = "Take the buff off again if it landed, then WALK the other character on, past 115 yards (walking, so the distance where they stop being visible is precise).",
       timeout = 600 }, 115, 400),
     { text = "Reading range at that distance.", auto = true, run = function() return reachRead("far") end },
-    reachCastStep({ text = "No target, and cast the GROUP buff a last time. Leave the other character's buffs alone afterwards.", timeout = 300 }),
+    reachCastStep({ text = "No target, and cast the GROUP buff a last time. Leave the other character's buffs alone afterwards.", timeout = 300 }, true),
+    { text = "WALK the other character farther away, until the step completes by itself: when they stop being visible to you, or at " .. VISIBLE_LIMIT .. " yards.",
+      timeout = 600, wait = visibleWalk },
     { text = "WALK the other character back to within 60 yards; the step completes by itself.", timeout = 600,
       wait = function()
           watchVisible()
@@ -1567,11 +1611,10 @@ Probe:Steps("reach", {
       end,
       leave = function() reach.on = false end },
     { text = "Reading whether the last cast had reached them.", auto = true, run = function()
-          local def = reachDef()
-          local holds = def and auraNameRead(MATE, def.grp) or "no group buff for this class"
-          say("REACH after the walk back: the far cast's buff reads " .. holds)
+          local verdict = farVerdict()
+          say("REACH far cast, after the walk back: " .. verdict)
           reachRead("back")
-          return holds
+          return verdict
       end },
     { text = "Type /reload to save the results.", reload = true },
 })

@@ -649,9 +649,57 @@ c.leave("done")
 yards, visible = 120, false
 R[8].wait()
 H.check(logHas("REACH visible true -> false at 120.0 yd"), "a change of visibility is logged with its distance")
-R[11].leave("done")
-WoW.SetAura("party1", "Prayer of Fortitude", 3600, 3500)
-H.eq(R[12].run(), "aura", "the read after the walk back settles the far cast")
+local walked, flip = R[11].wait()
+H.check(walked and flip == "last visible at 60.0 yd, first not visible at 120.0 yd",
+    "the walk reports both sides of the change: " .. tostring(flip))
+
+-- The far cast's verdict needs a cast that was seen, on a member without the
+-- buff, and a read that answers (Codex P2 on #139).
+local function farCast(before, after)
+    visible = true
+    WoW.auras.party1 = nil
+    if before then WoW.SetAura("party1", "Prayer of Fortitude", 3600, 3500) end
+    R[10].wait()
+    cast(21562)
+    WoW.now = WoW.now + 6
+    R[10].wait()
+    R[10].leave("done")
+    WoW.auras.party1 = nil
+    if after then WoW.SetAura("party1", "Prayer of Fortitude", 3600, 3500) end
+end
+farCast(false, true)
+H.eq(R[13].run(), "LANDED, cast at 120.0 yd", "seen and then held: it landed, out of view or not")
+farCast(false, false)
+H.eq(R[13].run(), "DID NOT LAND, cast at 120.0 yd", "seen and not held: it didn't")
+visible = false
+H.check(R[13].run():find("INCONCLUSIVE", 1, true) == 1, "still out of view, an absent buff proves nothing")
+farCast(true, true)
+H.check(R[13].run():find("INCONCLUSIVE: they held", 1, true) == 1, "a buff from before the cast proves nothing")
+WoW.auras.party1 = nil
+farCast(false, true)
+R[10].wait()                -- entered again, then a timeout or Done: no cast
+R[10].leave("timeout")
+H.check(R[13].run():find("INCONCLUSIVE: no far cast", 1, true) == 1,
+    "a step left without a cast says so, whatever the buff and the earlier visit")
+
+-- The walk for visibility goes on past the far cast's distance.
+R[1].run()
+yards, visible = 120, true
+H.check(not R[11].wait(), "still visible at 120 yd: keep walking")
+yards = 250
+H.check(not R[11].wait(), "and at 250")
+yards, visible = 260, false
+local _, change = R[11].wait()
+H.eq(change, "last visible at 250.0 yd, first not visible at 260.0 yd", "until they drop out of view")
+R[1].run()
+yards, visible = 400, true
+local _, limit = R[11].wait()
+H.eq(limit, "still visible at 400 yd, the limit", "or the limit, which is said")
+R[1].run()
+visible = false
+local _, late = R[11].wait()
+H.check(tostring(late):find("INCONCLUSIVE", 1, true) == 1, "never seen visible: no boundary claimed")
+R[12].leave("done")
 H.check(not logHas("Sten Thornbeard"), "no player name is logged")
 H.eq(#WoW.messages, 0, "nothing to chat")
 rawset(_G, "UnitDistanceSquared", nil)
