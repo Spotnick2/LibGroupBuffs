@@ -45,7 +45,7 @@ local procs = {}
 for key, proc in pairs(FP.procedures or {}) do
     if tostring(key):find("LibGroupBuffsProbe", 1, true) then procs[tostring(key):match("/(.*)$") or key] = proc end
 end
-for _, name in ipairs({ "bg", "sweep", "spells", "look", "camp", "refusal", "memory" }) do
+for _, name in ipairs({ "bg", "sweep", "spells", "look", "camp", "refusal", "memory", "reach" }) do
     local proc = procs[name]
     H.check(proc ~= nil, "procedure '" .. name .. "' is registered")
     if proc then
@@ -588,6 +588,74 @@ H.runScript(feed, "OnEvent", "PLAYER_REGEN_DISABLED")
 H.check(logHas("MEMORY after PLAYER_REGEN_DISABLED: refusals none"), "combat entry clears it, and that is logged")
 T.watching(false)
 H.eq(#WoW.messages, 0, "nothing to chat")
+
+------------------------------------------------------------
+-- reach (#138): range, distance and where a group cast lands
+------------------------------------------------------------
+
+WoW.reset()
+H.TeachSpells({ "FORT_SINGLE", "FORT_GROUP" })
+H.Party3()
+WoW.range.party1 = { ["Power Word: Fortitude"] = true }   -- the group form answers nil, as on Forever
+clearLog()
+drive("reach")
+H.check(logHas("REACH near: distance MISSING"), "without UnitDistanceSquared the reading says so")
+local yards, visible = 5, true
+rawset(_G, "UnitDistanceSquared", function() return yards * yards, true end)
+rawset(_G, "UnitIsVisible", function() return visible end)
+local R = procs.reach.steps
+local function cast(id) H.runScript(T.reachWatch, "OnEvent", "UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-r", id) end
+clearLog()
+R[1].run()
+local ready, whyReady = R[1].check()
+H.check(ready, "with a known group form, a party and a distance, it starts: " .. tostring(whyReady))
+H.check(R[2].wait(), "side by side and unbuffed: in place")
+yards = 30
+H.check(not R[2].wait(), "30 yd is not side by side")
+yards = 5
+R[3].run()
+H.check(logHas("single=true") and logHas("group=nil"), "the control answers beside the group form's nil")
+H.check(logHas("GroupNeeders=0"), "and GroupNeeders counts nobody, which is the bug")
+H.check(R[3].check(), "the control passes")
+
+-- A cast counts only when it is fresh, the group form's, and the buff wasn't there.
+local c = R[4]
+H.check(not c.wait(), "no cast yet")
+cast(1243)
+H.check(not c.wait(), "the single form's cast doesn't count")
+cast(21562)
+H.check(not c.wait(), "cast seen, buff not there yet")
+WoW.SetAura("party1", "Prayer of Fortitude", 3600, 3600)
+local landed, how = c.wait()
+H.check(landed and how:find("LANDED at 5.0 yd", 1, true) == 1, "it landed, with the distance: " .. tostring(how))
+c.leave("done")
+H.check(not c.wait(), "entered again, the earlier cast doesn't complete it")
+cast(21562)
+local _, notTest = c.wait()
+H.check(tostring(notTest):find("NOT A TEST", 1, true) == 1, "a member who already held it proves nothing")
+c.leave("done")
+yards = 60
+H.check(not R[5].wait(), "in place, but still buffed")
+WoW.auras.party1 = nil
+H.check(R[5].wait(), "unbuffed at 60 yd: in place")
+c = R[7]
+c.wait()
+cast(21562)
+H.check(not c.wait(), "waiting out the 5 s")
+WoW.now = (WoW.now or 0) + 6
+local missed, miss = c.wait()
+H.check(missed and miss:find("NOT SEEN ON THEM", 1, true) == 1, "no buff after 5 s: not seen: " .. tostring(miss))
+c.leave("done")
+yards, visible = 120, false
+R[8].wait()
+H.check(logHas("REACH visible true -> false at 120.0 yd"), "a change of visibility is logged with its distance")
+R[11].leave("done")
+WoW.SetAura("party1", "Prayer of Fortitude", 3600, 3500)
+H.eq(R[12].run(), "aura", "the read after the walk back settles the far cast")
+H.check(not logHas("Sten Thornbeard"), "no player name is logged")
+H.eq(#WoW.messages, 0, "nothing to chat")
+rawset(_G, "UnitDistanceSquared", nil)
+rawset(_G, "UnitIsVisible", nil)
 
 -- Every widget method the probe, the window it drives and ForeverProbe's
 -- console called is on that type in the pinned build (tests/test_methods.lua
