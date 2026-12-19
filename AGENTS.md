@@ -757,6 +757,16 @@ Full notes in the consuming addon's `docs/FOREVER-PROBE.md`. The ones that bite:
 - **A secret value throws when COMPARED or TRUTH-TESTED, not only when read.**
   `if updateInfo.isFullUpdate then` raises. Guarding a field read and testing the result one line
   later is not enough — every touch of client data in combat belongs *inside* the same `pcall`.
+- **`GetMoney` can be a secret number** (porting guide, "Secret values"), and `type()` still says
+  "number". `API.Money` answers nil for one (r49, #144): unknown, so a host must not buy on it.
+- **What a host's restock reads** (r49, #144). The library supplies facts; the buyer, the planner and
+  any purchase policy stay in the host.
+  - `API.BagRoom(itemID)` returns `partial, empty, stackSize`, or nil when unreadable. The empty
+    slots are shared by every item, so a host buying two items spends them once. `API.ItemRoom` is
+    their sum for one item (0 when unreadable), so two items' `ItemRoom` can count the same slot.
+  - `API.MerchantItemMaxStack(index)` is the most one `API.BuyMerchantItem` call may ask for, or
+    nil. Measured on 71542 (Buffy `docs/ACCEPTANCE.md`, #130): one call over it buys nothing
+    ("Internal Bag Error"), and several calls of up to it in one visit all deliver.
 - **`C_Spell.GetSpellInfo(name)` resolves only spells the player knows.** By ID it always works.
   Resolve names *from* IDs, never the reverse.
 - **By ID it works at login too, even from a cold cache**, and `C_Spell.IsSpellDataCached` is not

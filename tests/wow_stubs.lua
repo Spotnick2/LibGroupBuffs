@@ -118,6 +118,7 @@ table.insert(WoW.onReset, function()
     WoW.itemsRequested = {}      -- [itemID] = true once a load was requested
     WoW.bags        = {}         -- [bagID] = { {itemID=, stackCount=}, ... }
     WoW.bagFree     = { [0] = 16 }
+    WoW.bagFamily   = {}         -- [bagID] = family; 0, an ordinary bag, by default
     WoW.merchantItems = {}
     WoW.money       = 0
     WoW.purchases   = {}
@@ -1102,7 +1103,7 @@ C_Item = {
 }
 
 C_Container = {
-    GetContainerNumFreeSlots = function(bag) return WoW.bagFree[bag] or 0, 0 end,
+    GetContainerNumFreeSlots = function(bag) return WoW.bagFree[bag] or 0, WoW.bagFamily[bag] or 0 end,
     GetContainerNumSlots = function(bag)
         return #bagContents(bag) > 0 and 16 or 0
     end,
@@ -1116,6 +1117,13 @@ C_MerchantFrame = {
 }
 function GetMerchantNumItems() return #WoW.merchantItems end
 function GetMerchantItemID(index) return WoW.merchantItems[index] and WoW.merchantItems[index].itemID end
+-- 20 measured for Sacred Candles (Buffy #130, run #892). An entry's maxStack overrides it, and
+-- maxStack = false makes the limit unreadable.
+function GetMerchantItemMaxStack(index)
+    local item = WoW.merchantItems[index]
+    if not item or item.maxStack == false then return nil end
+    return item.maxStack or 20
+end
 function GetMoney() return WoW.money end
 function BuyMerchantItem(index, quantity)
     WoW.purchases[#WoW.purchases + 1] = { index = index, quantity = quantity }
