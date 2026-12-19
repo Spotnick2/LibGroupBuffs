@@ -21,6 +21,8 @@
 --   /fp steps gb camp     what blocks Fortitude: Camp Benefits, a refused cast (#95)
 --   /fp steps gb refusal  refusal memory's evidence: error 57, click to cast, combat (#97)
 --   /fp steps gb memory   refusal memory in game: learned, skipped, lapsed (#97, r39)
+--   /fp gb reach          party1's distance, visibility and range, single and group form
+--   /fp steps gb reach    how far a group form reaches, and what says so (#138)
 -- The embedded libraries are these checkouts (deploy.ps1). A newer copy in
 -- another addon would win LibStub, so `state` and every sample log which
 -- MINOR runs.
@@ -1361,6 +1363,262 @@ Probe:Steps("memory", {
     { text = "Type /reload to save the results.", reload = true },
 })
 
+-- ─── reach: what says a group form reaches somebody (#138) ──────────────────
+--
+-- C_Spell.IsSpellInRange read nil for every group form (BuffyProbe #824 and
+-- #832), and the 71542 tables give them ImplicitTarget 56 and a 100 yd radius:
+-- an area around the caster, no unit target. Measured here, near, past the
+-- forms' 30 and 40 yd, and past 100 yd:
+--   1. the single form's range beside the group form's (the control);
+--   2. whether a group cast lands at each distance, and with no target;
+--   3. at how many yards UnitIsVisible changes (the candidate replacement);
+--   4. what the library's GroupNeeders counts for a member missing the buff.
+-- Distances come from UnitDistanceSquared, readable for a party member in the
+-- open world (123, run 1).
+local REACH_DEFS = {
+    PRIEST = DEFS[1],
+    MAGE = { id = "int", snglID = 1459, grpID = 23028, sngl = "Arcane Intellect", grp = "Arcane Brilliance" },
+    DRUID = { id = "motw", snglID = 1126, grpID = 21849, sngl = "Mark of the Wild", grp = "Gift of the Wild" },
+}
+local MATE = "party1"
+-- This run's { casts, at, yards, visible, target } of the last group cast,
+-- { seen, lastVisible, flip } of UnitIsVisible, and { far } the far cast.
+local reach = { casts = 0 }
+
+local function reachDef()
+    local ok, _, class = pcall(UnitClass, "player")
+    return ok and REACH_DEFS[class] or nil
+end
+
+-- Yards to a unit, or nil and why. A secret throws inside the pcall.
+local function yardsTo(unit)
+    local fn = lookup("UnitDistanceSquared")
+    if type(fn) ~= "function" then return nil, "MISSING" end
+    local ok, d = pcall(function()
+        local sq, checked = fn(unit)
+        if not checked then return nil end
+        return math.sqrt(sq)
+    end)
+    if not ok then return nil, "THREW" end
+    return d, d == nil and "unchecked" or nil
+end
+
+local function yardsText(unit)
+    local d, why = yardsTo(unit)
+    return d and string.format("%.1f yd", d) or ("distance " .. tostring(why))
+end
+
+-- Log each change of UnitIsVisible with the distance it was seen at, and keep
+-- the first loss: the last distance it was true at, the first it was false
+-- at. Called from every poll, so about once a second.
+local function watchVisible()
+    local v = try("UnitIsVisible", MATE)
+    if v == "true" then
+        reach.lastVisible = yardsText(MATE)
+    elseif v == "false" and reach.seen == "true" and not reach.flip then
+        reach.flip = "last visible at " .. reach.lastVisible .. ", first not visible at " .. yardsText(MATE)
+    end
+    if reach.seen ~= v then
+        say("REACH visible " .. tostring(reach.seen) .. " -> " .. v .. " at " .. yardsText(MATE))
+        reach.seen = v
+    end
+end
+
+-- "nil" when the member holds neither form, "aura" when they hold one,
+-- otherwise what the read said (THREW, MISSING).
+local function mateBuff(def)
+    local a, b = auraNameRead(MATE, def.sngl), auraNameRead(MATE, def.grp)
+    if a == "aura" or b == "aura" then return "aura" end
+    return a ~= "nil" and a or b
+end
+
+local function reachRead(label)
+    local def = reachDef()
+    if not def then say("REACH " .. label .. ": no group buff for this class"); return nil end
+    local single = try("C_Spell.IsSpellInRange", def.sngl, MATE)
+    local group = try("C_Spell.IsSpellInRange", def.grp, MATE)
+    local needers = "-"
+    if def == DEFS[1] then
+        local okN, n = pcall(function()
+            build()
+            return engine:GroupNeeders({ { unit = MATE } }, def)
+        end)
+        needers = okN and Show(n) or "THREW"
+    end
+    say("REACH " .. label .. ": " .. yardsText(MATE)
+        .. " visible=" .. try("UnitIsVisible", MATE)
+        .. " single=" .. single .. " singleID=" .. try("C_Spell.IsSpellInRange", def.snglID, MATE)
+        .. " group=" .. group .. " groupID=" .. try("C_Spell.IsSpellInRange", def.grpID, MATE)
+        .. " groupOnSelf=" .. try("C_Spell.IsSpellInRange", def.grp, "player")
+        .. " hasRange=" .. try("C_Spell.SpellHasRange", def.sngl) .. "/" .. try("C_Spell.SpellHasRange", def.grp)
+        .. " holds=" .. mateBuff(def) .. " GroupNeeders=" .. needers)
+    return single, group, needers
+end
+
+Probe:Command("reach", function() reachRead("command") end,
+    "party1: distance, visibility, the single and group forms' range, GroupNeeders")
+
+local reachWatch = CreateFrame("Frame")
+Probe:RegisterEvents(reachWatch, { "UNIT_SPELLCAST_SUCCEEDED" })
+reachWatch:SetScript("OnEvent", function(_, _, unit, _, spellID)
+    local def = reach.on and reachDef()
+    if not def then return end
+    local ok, mine = pcall(function()
+        if unit ~= "player" then return false end
+        if spellID == def.grpID then return true end
+        local info = lookup("C_Spell.GetSpellInfo")(spellID)
+        return info ~= nil and info.name == def.grp
+    end)
+    if not (ok and mine) then return end
+    reach.casts = reach.casts + 1
+    reach.at = GetTime()
+    reach.yards = yardsText(MATE)
+    reach.visible = try("UnitIsVisible", MATE)
+    reach.target = try("UnitExists", "target")
+end)
+
+-- Wait until the member is between two distances and holds neither form.
+local function placeStep(step, from, to)
+    step.wait = function()
+        local def = reachDef()
+        if not def then return false, "no group buff for this class" end
+        watchVisible()
+        local d, why = yardsTo(MATE)
+        if not d then return false, "distance " .. tostring(why) end
+        local holds = mateBuff(def)
+        local at = string.format("%.0f yd", d)
+        if d < from or d > to then return false, at .. ", wanted " .. from .. " to " .. to end
+        if holds ~= "nil" then return false, at .. "; still buffed (" .. holds .. "): take it off them" end
+        return true, at
+    end
+    return step
+end
+
+-- Wait for a fresh group cast, then say whether it reached the member: the
+-- buff on them, or 5 s without it. Nothing from an earlier visit counts.
+-- A member who isn't visible may hold auras the client can't read, so the far
+-- cast is settled by the read after they walk back, not by this one. `far`
+-- keeps that cast for it: whether it was seen, on a member without the buff.
+-- A timeout or Done leaves none (Codex P2 on #139).
+local function reachCastStep(step, far)
+    local base, had
+    step.wait = function()
+        local def = reachDef()
+        if not def then return false, "no group buff for this class" end
+        watchVisible()
+        local holds = auraNameRead(MATE, def.grp)
+        if base == nil then
+            base = reach.casts
+            if far then reach.far = nil end
+        end
+        if reach.casts <= base then
+            had = holds
+            return false, "cast " .. def.grp .. " (" .. yardsText(MATE) .. ")"
+        end
+        local what
+        if had ~= "nil" then
+            what = "NOT A TEST: before the cast the buff read " .. tostring(had)
+        elseif holds == "aura" then
+            what = "LANDED"
+        elseif GetTime() - reach.at > 5 then
+            what = "NOT SEEN ON THEM (read " .. holds .. ")"
+        else
+            return false, "cast seen, waiting for the buff"
+        end
+        what = what .. " at " .. reach.yards .. ", visible=" .. reach.visible .. ", had a target=" .. reach.target
+        say("REACH cast: " .. what)
+        if far then reach.far = { tested = had == "nil", yards = reach.yards } end
+        return true, what
+    end
+    step.leave = function() base, had = nil, nil end
+    return step
+end
+
+-- How far the walk for UnitIsVisible goes before giving up.
+local VISIBLE_LIMIT = 400
+
+local function visibleWalk()
+    watchVisible()
+    if reach.flip then return true, reach.flip end
+    if reach.seen == "false" then return true, "INCONCLUSIVE: not visible already, the change wasn't seen" end
+    local d, why = yardsTo(MATE)
+    if d and d >= VISIBLE_LIMIT then return true, string.format("still visible at %.0f yd, the limit", d) end
+    return false, "visible=" .. tostring(reach.seen) .. ", "
+        .. (d and string.format("%.0f yd", d) or "distance " .. tostring(why))
+end
+
+-- What the far cast did, read once they are back. Only a cast that was seen,
+-- on a member who didn't hold the buff, and a read that answers, say anything.
+local function farVerdict()
+    local def = reachDef()
+    local far = reach.far
+    if not def then return "INCONCLUSIVE: no group buff for this class" end
+    if not far then return "INCONCLUSIVE: no far cast was seen" end
+    if not far.tested then return "INCONCLUSIVE: they held the buff before the far cast" end
+    local holds = auraNameRead(MATE, def.grp)
+    if holds == "aura" then return "LANDED, cast at " .. far.yards end
+    if holds ~= "nil" then return "INCONCLUSIVE: the buff reads " .. holds end
+    if try("UnitIsVisible", MATE) ~= "true" then return "INCONCLUSIVE: they aren't visible yet" end
+    return "DID NOT LAND, cast at " .. far.yards
+end
+
+Probe:Steps("reach", {
+    rev = 2,
+    title = "What says a group buff reaches somebody (#138)",
+    { text = "On your PRIEST (a Mage or Druid with the group buff works too), out of combat, in the open world (a dungeon gives no distances), in a party of two with your other account. You need 3 reagents for the group buff. No Camp Benefits on either character. Press Start.",
+      button = "Start", run = function()
+          reach = { casts = 0, on = true }
+          local def = reachDef()
+          say("REACH start: " .. (def and def.grp or "no group buff for this class")
+              .. " instance=" .. try("IsInInstance") .. " mate=" .. try("UnitExists", MATE))
+          return def and def.grp
+      end,
+      check = function()
+          local def = reachDef()
+          if not def then return false, "this class has no group buff here" end
+          if try("C_Spell.GetSpellInfo", def.grp) == "nil" then return false, def.grp .. " isn't known" end
+          if not UnitExists(MATE) then return false, "nobody in your party" end
+          local d, why = yardsTo(MATE)
+          if not d then return false, "no distance to them: " .. tostring(why) end
+          return true, "ready"
+      end },
+    placeStep({ text = "Put both characters side by side. On the other account, right-click the buff off (single and group form) if it's on.",
+      timeout = 300 }, 0, 15),
+    { text = "Reading range up close.", auto = true,
+      run = function() return reachRead("near") end,
+      check = function()
+          local def = reachDef()
+          local single = def and try("C_Spell.IsSpellInRange", def.sngl, MATE) or "nil"
+          return single == "true", "control: the single form reads " .. single
+      end },
+    reachCastStep({ text = "Clear your target (Escape), then cast the GROUP buff from your action bar or spellbook. The step completes by itself.",
+      timeout = 300 }),
+    placeStep({ text = "Take the buff off the other character, then walk them 55 to 80 yards away. The step completes when they're there without the buff.",
+      timeout = 600 }, 55, 80),
+    { text = "Reading range at that distance.", auto = true, run = function() return reachRead("middle") end },
+    reachCastStep({ text = "No target, and cast the GROUP buff again.", timeout = 300 }),
+    placeStep({ text = "Take the buff off again if it landed, then WALK the other character on, past 115 yards (walking, so the distance where they stop being visible is precise).",
+      timeout = 600 }, 115, 400),
+    { text = "Reading range at that distance.", auto = true, run = function() return reachRead("far") end },
+    reachCastStep({ text = "No target, and cast the GROUP buff a last time. Leave the other character's buffs alone afterwards.", timeout = 300 }, true),
+    { text = "WALK the other character farther away, until the step completes by itself: when they stop being visible to you, or at " .. VISIBLE_LIMIT .. " yards.",
+      timeout = 600, wait = visibleWalk },
+    { text = "WALK the other character back to within 60 yards; the step completes by itself.", timeout = 600,
+      wait = function()
+          watchVisible()
+          local d, why = yardsTo(MATE)
+          return d ~= nil and d < 60, d and string.format("%.0f yd", d) or "distance " .. tostring(why)
+      end,
+      leave = function() reach.on = false end },
+    { text = "Reading whether the last cast had reached them.", auto = true, run = function()
+          local verdict = farVerdict()
+          say("REACH far cast, after the walk back: " .. verdict)
+          reachRead("back")
+          return verdict
+      end },
+    { text = "Type /reload to save the results.", reload = true },
+})
+
 -- ─── boot ───────────────────────────────────────────────────────────────────
 
 local boot = CreateFrame("Frame")
@@ -1375,7 +1633,7 @@ boot:SetScript("OnEvent", function(_, _, name)
     logBound = true
     for _, line in ipairs(buffered) do say(line) end
     buffered = {}
-    say("loaded (" .. LibGroupBuffsProbeDB.loads .. " loads). /fp gb for the commands; /fp steps gb bg|sweep|spells|look|camp|refusal|memory")
+    say("loaded (" .. LibGroupBuffsProbeDB.loads .. " loads). /fp gb for the commands; /fp steps gb bg|sweep|spells|look|camp|refusal|memory|reach")
 end)
 
 -- The test seam (tests/test_probe.lua), never on _G.
@@ -1392,5 +1650,6 @@ if type(NS) == "table" then
         startFeed = startFeed, memoryState = memoryState, refusalSig = refusalSig,
         feed = function() return feed end,
         watching = function(on) castWatching = on end,
+        reachWatch = reachWatch, reachRead = reachRead,
     }
 end
