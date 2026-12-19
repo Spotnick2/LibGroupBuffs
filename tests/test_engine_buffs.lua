@@ -635,7 +635,8 @@ local primary, secondary = E:ClickSpells(fort)
 H.eq(primary, DE_GROUP, "the left click casts by the German group name")
 H.eq(secondary, DE_SINGLE, "the right click by the German single name")
 WoW.range.party1 = true
-H.eq(lib.API.SpellRange("party1", primary), "IN_RANGE", "and the range check by that name is answered")
+H.eq(lib.API.SpellRange("party1", secondary), "IN_RANGE", "and the range check by that name is answered")
+H.eq(E:Reach("party1", fort, primary), "IN_RANGE", "which says the German group form reaches them (#138)")
 WoW.range.party1 = nil
 
 -- The failure that is left: a name that never resolved. The English literal

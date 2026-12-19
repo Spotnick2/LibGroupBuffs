@@ -615,7 +615,7 @@ H.check(not R[2].wait(), "30 yd is not side by side")
 yards = 5
 R[3].run()
 H.check(logHas("single=true") and logHas("group=nil"), "the control answers beside the group form's nil")
-H.check(logHas("GroupNeeders=0"), "and GroupNeeders counts nobody, which is the bug")
+H.check(logHas("GroupNeeders=1"), "and GroupNeeders counts them by the control (r48; 0 through r47)")
 H.check(R[3].check(), "the control passes")
 
 -- A cast counts only when it is fresh, the group form's, and the buff wasn't there.
