@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 45
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 46
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -4360,6 +4360,20 @@ function Methods:RestoreInfo()
     return { log = self.restoreLog, skips = self.restoreSkips }
 end
 
+-- The window's layer (#65, #131). Live, it sits at LOW so bags and normal
+-- panels stay usable above it. A preview has no secure action to protect, and
+-- a host may start one from its Options page, so it rises above the Settings
+-- panel (HIGH). Both frames parent secure buttons: set only out of combat.
+local function WindowStrata(ui)
+    return ui.previewGroups and "DIALOG" or "LOW"
+end
+
+local function ApplyStrata(ui)
+    local strata = WindowStrata(ui)
+    if ui.main then ui.main:SetFrameStrata(strata) end
+    if ui.pop then ui.pop:SetFrameStrata(strata) end
+end
+
 -- A visual-only raid sample. Changing mode is refused in combat because the
 -- main and popover frame parent secure buttons. Disarm every pooled button
 -- before exposing synthetic members, including rows left over from a real
@@ -4380,6 +4394,7 @@ function Methods:SetPreview(groupCount)
         end
     end
     self.previewGroups = groupCount
+    ApplyStrata(self)
     if self.pop then self.pop:Hide() end
     if self.main then
         for _, control in ipairs({ self.main.closeBtn, self.main.minimizeBtn }) do
@@ -5396,11 +5411,11 @@ local function Rebuild(self)
         if main.closeBtn then main.closeBtn:Hide() end
         if main.minimizeBtn then main.minimizeBtn:Hide() end
     end
-    -- Normal UI panels must remain usable above the buff window. Apply on
-    -- rebuild too, so a window constructed by an older library is upgraded.
-    -- Rebuild only runs outside combat; both frames parent secure buttons.
-    main:SetFrameStrata("LOW")
-    self.pop:SetFrameStrata("LOW")
+    -- Normal UI panels must remain usable above the buff window, and a
+    -- preview shows above the Settings panel (WindowStrata). Apply on rebuild
+    -- too, so a window constructed by an older library is upgraded. Rebuild
+    -- only runs outside combat; both frames parent secure buttons.
+    ApplyStrata(self)
 
     for _, r in ipairs(self.rows) do r._active = false; r:Hide() end
     for _, h in ipairs(self.headers) do h:Hide() end
