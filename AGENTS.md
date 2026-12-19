@@ -501,6 +501,46 @@ and the like name those sections.
     came back starts afresh.
   - **Unmeasured**: Prayer of Fortitude on a refused member (level 48); how often a camp member's
     auras update, which would cut the 30 s short (`/fp steps gb memory` logs it).
+- **The player's own cast as evidence** (r47, #130) — in combat every walk throws, so a member
+  seen without a buff before the pull stayed MISS after the player buffed them (measured, #130:
+  BuffyProbe `landed`, run #824, build 71542, Prayer of Fortitude in a 5-man; the cache kept
+  `missing`, the row said 1 missing, and combat's end read HAS at once).
+  - **The evidence**, measured in the same run: our own instant's `UNIT_SPELLCAST_SUCCEEDED`
+    spell id and cast GUID read **plain in combat**; SENT names a friendly target plainly, a group
+    spell's SENT has **no** target, and a hostile target is secret even out of combat.
+  - **Who is credited comes from the client, never from a click.** Codex (plan, #130) found that a
+    queued cast, the mouse edge that casts nothing and a second click each credit the wrong
+    member. A readable own SUCCEEDED of a **raid-wide** def's `grp` credits every roster member of
+    that def (`GatherGroups` + `MembersFor`, by GUID; no readable GUID, no credit), whoever started
+    the cast. The single form, and a party-scoped `grp`, credit only the member SENT named
+    (`ResolveTarget`), joined to its SUCCEEDED by cast GUID in `engine.castJoins` (same id, within
+    `CAST_WINDOW`; FAILED and FAILED_QUIET drop it). An unreadable id, GUID or target teaches
+    nothing. All of it runs in a pcall from `Engine:RefusalEvent`, in and out of combat.
+  - **Apart from the refusals:** `castJoins` is not `R.casts`. Combat boundaries and
+    `ClearRefusals()` leave it (a SENT before the pull joins its SUCCEEDED after), and no aura
+    credit drops a refusal. `PLAYER_ENTERING_WORLD` clears it and `castSeen`.
+  - **What it says:** `engine.castSeen[guid][def.id] = { stamp, dur, spell }` (made on first use;
+    `cache` records keep their shape). `dur` is the learned duration of the spell cast, else the
+    form's seed (`grpDuration` for the group form). While reads are BLOCKED and it runs,
+    `BuffRem` answers **UNKNOWN with basis "cast"** for a `missing` record, a HAS whose clock ran
+    out, or no record: "?", **never HAS**, since a member out of reach got nothing. A remembered
+    HAS with time left is unchanged. Any live read drops the entry; `PruneCache` prunes it.
+    `MemberState` keeps "cast" when the cover is unknown. Pickers and `GroupNeeders` are unchanged.
+  - **A remembered MISS is drawn apart**, in and out of combat. `GroupStat.nMissLive` counts misses
+    read this pass (offline included). A row whose misses are all remembered or expired draws its
+    count and "MISS" in `STATE_COLOUR.REMEMBERED`; one live miss and it is drawn as before. Out of
+    combat the row tooltip says "Last known: auras can't be read now." (remembered absences and
+    clocks that ran out alike) or "N missing now, M last known". It shows with click hints off
+    too, and the tick redraws a hovered row's hint on both edges (`MissSplit` now, or
+    `_lastKnownHint` from the last draw); with hints off and nothing left to say, the row releases
+    a tooltip it owns. A popover MISS that isn't live is muted, and its tooltip (`PopRowTipKey`
+    `remembered:` / `expired:` / `cast:<spell>`) says which. Either credit path needs a readable,
+    nonempty cast GUID (Codex on PR #134). The combat needs list's marker follows each
+    member's basis: "was missing", "ran out", "cast", or "MISS" for a live read.
+  - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
+    live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw
+    instead. The original report's "still MISS after the fight" (Shadow Protection, BRS) didn't
+    reproduce.
 - `Engine:RefreshSpells` resolves names from IDs, and records **per form** how each was arrived at
   — `resolved` (the client answered), `remembered` (it did not, but an earlier refresh did) or
   `fallback` (never has: this is the host's English literal) or `unknown`. The fallback stays,
