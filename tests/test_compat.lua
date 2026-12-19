@@ -194,6 +194,102 @@ H.eq(API.CountItem(17056), 8, "...and drops what is no longer in the reagent bag
 C_Item.GetItemCount = realGetItemCount
 
 ------------------------------------------------------------
+-- Merchant facts for a host's restock (#144)
+------------------------------------------------------------
+
+WoW.reset()
+WoW.money = 4242
+H.eq(API.Money(), 4242, "readable money comes back as it is")
+WoW.money = 0
+H.eq(API.Money(), 0, "no money is 0, not unknown")
+
+-- The client's secret number keeps type "number", so only issecretvalue tells.
+WoW.money = WoW.MarkSecret(987654, "GetMoney")
+H.eq(type(WoW.money), "number", "(the marked secret passes a type check)")
+H.eq(API.Money(), nil, "secret money is unknown, not a number that throws later")
+WoW.money = WoW.Secret("GetMoney")
+local moneyOk, money = pcall(API.Money)
+H.check(moneyOk and money == nil, "and reading one that throws when touched doesn't throw")
+
+local realGetMoney, realIsSecret = GetMoney, issecretvalue
+GetMoney = function() error("no money") end
+H.eq(API.Money(), 0, "a GetMoney that errors keeps answering 0")
+rawset(_G, "GetMoney", false)
+H.eq(API.Money(), 0, "and so does a missing one")
+GetMoney = realGetMoney
+WoW.money = 7
+rawset(_G, "issecretvalue", false)
+H.eq(API.Money(), 7, "a client without issecretvalue still reads money")
+issecretvalue = realIsSecret
+
+-- Bag room, in parts. Two candle types, one empty slot: each has room for a
+-- stack, but it is the same slot, and only the parts can say so.
+local HOLY, SACRED = 17028, 17029
+local function room(itemID)
+    local partial, empty, stackSize = API.BagRoom(itemID)
+    return table.concat({ tostring(partial), tostring(empty), tostring(stackSize) }, "/")
+end
+WoW.reset()
+WoW.bagFree = { [0] = 1 }
+H.eq(room(HOLY), "0/1/20", "no stack, one empty slot")
+H.eq(room(SACRED), "0/1/20", "and the other item sees the same slot")
+H.eq(API.ItemRoom(HOLY), 20, "ItemRoom is still the sum, per item")
+
+WoW.bags[1] = { { itemID = HOLY, stackCount = 13 }, { itemID = SACRED, stackCount = 20 },
+    { itemID = HOLY, stackCount = 18 } }
+WoW.bagFree[1] = 2
+H.eq(room(HOLY), "9/3/20", "partial stacks add up, and empty slots across bags")
+H.eq(room(SACRED), "0/3/20", "a full stack has no room, and another item's doesn't count")
+H.eq(API.ItemRoom(HOLY), 69, "ItemRoom: 9 + 3 x 20")
+
+-- A specialty bag: its empty slots may not take the item, but a stack there can grow.
+WoW.bagFree[2], WoW.bagFamily[2] = 8, 32
+H.eq(room(HOLY), "9/3/20", "a specialty bag's empty slots aren't counted")
+WoW.bags[2] = { { itemID = HOLY, stackCount = 15 } }
+H.eq(room(HOLY), "14/3/20", "a partial stack in it is")
+H.eq(API.ItemRoom(HOLY), 74, "and ItemRoom agrees")
+
+WoW.bags[Enum.BagIndex.ReagentBag] = { { itemID = HOLY, stackCount = 19 } }
+WoW.bagFree[Enum.BagIndex.ReagentBag] = 1
+H.eq(room(HOLY), "15/4/20", "the reagent bag counts too")
+
+WoW.reset()
+WoW.bagFree = {}
+H.eq(room(HOLY), "0/0/20", "full bags are 0, not unknown")
+local realStackSize = C_Item.GetItemMaxStackSizeByID
+for label, fn in pairs({
+    ["no stack size"] = function() return nil end,
+    ["a stack size of 0"] = function() return 0 end,
+    ["a stack size that errors"] = function() error("not cached") end,
+}) do
+    C_Item.GetItemMaxStackSizeByID = fn
+    H.eq(API.BagRoom(HOLY), nil, label .. " is unknown room")
+    H.eq(API.ItemRoom(HOLY), 0, label .. " keeps ItemRoom at 0")
+end
+C_Item.GetItemMaxStackSizeByID = realStackSize
+
+-- The vendor's limit for one purchase.
+WoW.merchantItems = { { itemID = SACRED }, { itemID = HOLY, maxStack = 5 },
+    { itemID = HOLY, maxStack = false } }
+H.eq(API.MerchantItemMaxStack(1), 20, "the vendor's limit for the index")
+H.eq(API.MerchantItemMaxStack(2), 5, "each index has its own")
+H.eq(API.MerchantItemMaxStack(3), nil, "a limit the client doesn't give is unknown")
+H.eq(API.MerchantItemMaxStack(9), nil, "nothing at that index is unknown")
+local realMaxStack = GetMerchantItemMaxStack
+for label, fn in pairs({
+    ["zero"] = function() return 0 end,
+    ["a negative"] = function() return -1 end,
+    ["not a number"] = function() return "20" end,
+    ["a secret"] = function() return WoW.MarkSecret(321, "max stack") end,
+    ["an error"] = function() error("no merchant") end,
+    ["a missing global"] = false,
+}) do
+    rawset(_G, "GetMerchantItemMaxStack", fn)
+    H.eq(API.MerchantItemMaxStack(1), nil, label .. " is an unknown limit")
+end
+GetMerchantItemMaxStack = realMaxStack
+
+------------------------------------------------------------
 -- Identity and names: surnames, and why GUIDs are the key
 ------------------------------------------------------------
 

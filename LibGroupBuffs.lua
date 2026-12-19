@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 48
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 49
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -638,10 +638,26 @@ function API.MerchantItemCount()
     return ok and type(count) == "number" and count or 0
 end
 
+-- The player's copper, or nil when the client holds it back as a secret value
+-- (measured, porting guide "Secret values"; #144). A secret number still has
+-- type "number", and the caller's first comparison or sum on it would throw.
+-- nil is unknown, so a caller must not spend on it; 0 stays 0.
 function API.Money()
     if not GetMoney then return 0 end
     local ok, money = pcall(GetMoney)
+    if ok and issecretvalue and issecretvalue(money) then return nil end
     return ok and type(money) == "number" and money or 0
+end
+
+-- The most one BuyMerchantItem call may ask for at this vendor, or nil when it
+-- can't be read. Measured (Buffy #130, 71542): one call over it buys nothing,
+-- and several calls of up to it in the same visit all deliver.
+function API.MerchantItemMaxStack(index)
+    if not GetMerchantItemMaxStack then return nil end
+    local ok, limit = pcall(GetMerchantItemMaxStack, index)
+    if not ok or (issecretvalue and issecretvalue(limit)) then return nil end
+    if type(limit) ~= "number" or limit < 1 then return nil end
+    return limit
 end
 
 function API.BuyMerchantItem(index, quantity)
@@ -649,15 +665,21 @@ function API.BuyMerchantItem(index, quantity)
     return pcall(BuyMerchantItem, index, quantity)
 end
 
--- Conservative room estimate: partial stacks and ordinary bag slots only.
--- Specialty bags are omitted unless the item already has a partial stack there.
-function API.ItemRoom(itemID)
+-- The room in the bags for `itemID`, in its parts (#144): how many fit in the
+-- partial stacks it already has, how many ordinary slots are empty, and its
+-- stack size. The empty slots are the SAME ones whichever item is asked about,
+-- so a caller buying two items spends them once across both. nil when the
+-- stack size or the bag API can't be read: unknown, not full.
+--
+-- Conservative: an empty slot in a specialty bag isn't counted, but a partial
+-- stack already in one is.
+function API.BagRoom(itemID)
     if not (C_Item and C_Item.GetItemMaxStackSizeByID and C_Container
         and C_Container.GetContainerNumFreeSlots and C_Container.GetContainerNumSlots
-        and C_Container.GetContainerItemInfo) then return 0 end
+        and C_Container.GetContainerItemInfo) then return nil end
     local ok, stackSize = pcall(C_Item.GetItemMaxStackSizeByID, itemID)
-    if not ok or type(stackSize) ~= "number" or stackSize < 1 then return 0 end
-    local room = 0
+    if not ok or type(stackSize) ~= "number" or stackSize < 1 then return nil end
+    local partial, empty = 0, 0
     local bags = {}
     for bag = 0, (NUM_BAG_SLOTS or 4) do bags[#bags + 1] = bag end
     local reagentBag = Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag
@@ -665,19 +687,26 @@ function API.ItemRoom(itemID)
     for _, bag in ipairs(bags) do
         local freeOk, free, family = pcall(C_Container.GetContainerNumFreeSlots, bag)
         if freeOk and type(free) == "number" and (family == 0 or family == nil) then
-            room = room + free * stackSize
+            empty = empty + free
         end
         local slotsOk, slots = pcall(C_Container.GetContainerNumSlots, bag)
         if slotsOk and type(slots) == "number" then
             for slot = 1, slots do
                 local itemOk, entry = pcall(C_Container.GetContainerItemInfo, bag, slot)
                 if itemOk and entry and entry.itemID == itemID then
-                    room = room + math.max(0, stackSize - (entry.stackCount or stackSize))
+                    partial = partial + math.max(0, stackSize - (entry.stackCount or stackSize))
                 end
             end
         end
     end
-    return room
+    return partial, empty, stackSize
+end
+
+-- How many of `itemID` fit, for a caller buying only that one. 0 when unknown.
+function API.ItemRoom(itemID)
+    local partial, empty, stackSize = API.BagRoom(itemID)
+    if not partial then return 0 end
+    return partial + empty * stackSize
 end
 
 -- ─── item info for tooltips ─────────────────────────────────────────────────
