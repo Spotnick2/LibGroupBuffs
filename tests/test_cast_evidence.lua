@@ -147,6 +147,14 @@ H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), secretId), false, "an 
 H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "party1", nextGuid(), GRP_ID), false, "a party member's cast")
 H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), SNGL_ID), false,
     "the single form with no SENT to name its target")
+-- A raid-wide Prayer needs a readable cast GUID too, with no join table made
+-- yet (Codex P3 on #134).
+H.eq(E.castJoins, nil, "no join table yet")
+H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", nil, GRP_ID), false, "a Prayer with no cast GUID")
+H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", "", GRP_ID), false, "a Prayer with an empty cast GUID")
+local secretGuid = setmetatable({}, { __eq = function() error("secret", 0) end,
+    __index = function() error("secret", 0) end })
+H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", secretGuid, GRP_ID), false, "a Prayer with an unreadable cast GUID")
 for _, u in ipairs(UNITS) do
     H.eq(select(2, state(u)), "remembered", u .. ": still the remembered MISS")
 end
@@ -313,23 +321,45 @@ H.eq(row.missAll:GetText(), "MISS", "remembered: still MISS")
 H.check(same(colour(row.missAll), REM), "drawn muted")
 H.check(same(colour(row.missCount), REM), "its count too")
 local tip = hint()
-H.check(tip:find("Missing at the last look: auras can't be read now.", 1, true) ~= nil,
+H.check(tip:find("Last known: auras can't be read now.", 1, true) ~= nil,
     "the row's tooltip says so: " .. tip)
 H.eq(row._lastKnownHint, true, "and the tick redraws it")
 uh.ui_config.hints = false
-H.check(hint():find("Missing at the last look", 1, true) ~= nil, "with the click hints turned off too")
+H.check(hint():find("Last known:", 1, true) ~= nil, "with the click hints turned off too")
 uh.ui_config.hints = true
 
 -- Hovered while the reads open again: the tick redraws the hint, and the
 -- line goes.
 ui:RowEnter(row)
 WoW.mouseOver[row] = true
-H.check(WoW.tooltipText():find("Missing at the last look", 1, true) ~= nil, "hovered: the line is up")
+H.check(WoW.tooltipText():find("Last known:", 1, true) ~= nil, "hovered: the line is up")
 closed(false)
 refresh()
-H.check(WoW.tooltipText():find("Missing at the last look", 1, true) == nil,
+H.check(WoW.tooltipText():find("Last known:", 1, true) == nil,
     "the reads open: the tick redraws without it: " .. WoW.tooltipText())
 H.eq(row._lastKnownHint, false, "and stops redrawing")
+-- And the other edge, while still hovered (Codex P2 on #134): the reads
+-- close, and the tick adds the line though the last hint didn't have it.
+closed(true)
+refresh()
+H.check(WoW.tooltipText():find("Last known:", 1, true) ~= nil,
+    "the reads close: the tick adds it: " .. WoW.tooltipText())
+-- With click hints off, the line is all the tooltip holds: when the reads
+-- open again, the tooltip goes rather than keep saying so.
+uh.ui_config.hints = false
+refresh()
+H.check(GameTooltip:IsShown() and GameTooltip:GetOwner() == row, "hints off: the row's tooltip is the line")
+closed(false)
+refresh()
+H.check(not GameTooltip:IsShown(), "hints off, the reads open: the row's tooltip is released")
+-- A tooltip another frame owns is left alone.
+GameTooltip:SetOwner(ui.main, "ANCHOR_RIGHT")
+GameTooltip:AddLine("someone else's")
+GameTooltip:Show()
+ui:ShowClickHint(row)
+H.check(GameTooltip:IsShown() and GameTooltip:GetOwner() == ui.main, "another owner's tooltip stays")
+GameTooltip:Hide()
+uh.ui_config.hints = true
 WoW.mouseOver[row] = nil
 ui:RowLeave()
 ui.pop:Hide()
@@ -369,6 +399,16 @@ ui:PopRowEnter(pr)
 H.check(WoW.tooltipText():find(GRP .. " cast; aura not seen since.", 1, true) ~= nil,
     "its tooltip names the cast: " .. WoW.tooltipText())
 H.check(pr._tipKey:match("^cast:") ~= nil, "keyed as cast")
+-- The single form on the same member through a keybind: the evidence names
+-- Shadow Protection now, and the open tooltip follows (Codex P3 on #134).
+WoW.mouseOver[pr] = true
+ui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "K1", SNGL_ID)
+ui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "K1", SNGL_ID)
+ui:ApplyPopRowVisuals(pr)
+H.check(WoW.tooltipText():find(SNGL .. " cast; aura not seen since.", 1, true) == 1
+    or WoW.tooltipText():find(" / " .. SNGL .. " cast;", 1, true) ~= nil,
+    "the hovered tooltip names the single form now: " .. WoW.tooltipText())
+WoW.mouseOver[pr] = nil
 closed(false)
 WoW.SetAura("party1", GRP, 1200, 1199)
 refresh()
@@ -398,5 +438,32 @@ WoW.SetAura("player", "Inner Fire", 600, 500)
 local n3 = needs()
 H.check(n3:find(NAMES.player .. "  MISS", 1, true) ~= nil, "a live read in combat: MISS: " .. n3)
 H.secrecy(false)
+
+-- A row whose last read saw the buff on everybody, run out with the reads
+-- closed: the summary doesn't call them missing at the last look (Codex P3
+-- on #134).
+WoW.reset()
+H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
+local xh = H.PriestUI()
+xh.config.visible.fort = false
+xh.config.visible.spirit = false
+xh.engine:RefreshSpells()
+H.Party3()
+WoW.now = 1000
+for _, u in ipairs(UNITS) do WoW.SetAura(u, GRP, 1200, 60) end
+xh.ui:Update()
+local xrow
+for _, r in ipairs(xh.ui.rows) do if r._active and r._def.id == "shadow" then xrow = r end end
+closed(true)
+WoW.now = 1000 + 120
+xh.ui:RefreshTimers(); WoW.flushTimers()
+local xst = xh.engine:GroupStat(xrow._members, xrow._def)
+H.eq(xst.nMiss - xst.nMissLive, 3, "three ran out unread")
+WoW.clearTooltip()
+xh.ui:ShowClickHint(xrow)
+local xtip = WoW.tooltipText()
+H.check(xtip:find("Last known: auras can't be read now.", 1, true) ~= nil
+    and xtip:find("Missing at the last look", 1, true) == nil, "worded for both: " .. xtip)
+closed(false)
 
 H.done("cast evidence")

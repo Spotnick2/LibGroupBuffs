@@ -529,10 +529,13 @@ and the like name those sections.
   - **A remembered MISS is drawn apart**, in and out of combat. `GroupStat.nMissLive` counts misses
     read this pass (offline included). A row whose misses are all remembered or expired draws its
     count and "MISS" in `STATE_COLOUR.REMEMBERED`; one live miss and it is drawn as before. Out of
-    combat the row tooltip says "Missing at the last look: auras can't be read now." or "N missing
-    now, M last known" (shown with click hints off too; the tick redraws it while it stands,
-    `_lastKnownHint`). A popover MISS that isn't live is muted, and its tooltip (`PopRowTipKey`
-    `remembered:` / `expired:` / `cast:`) says which. The combat needs list's marker follows each
+    combat the row tooltip says "Last known: auras can't be read now." (remembered absences and
+    clocks that ran out alike) or "N missing now, M last known". It shows with click hints off
+    too, and the tick redraws a hovered row's hint on both edges (`MissSplit` now, or
+    `_lastKnownHint` from the last draw); with hints off and nothing left to say, the row releases
+    a tooltip it owns. A popover MISS that isn't live is muted, and its tooltip (`PopRowTipKey`
+    `remembered:` / `expired:` / `cast:<spell>`) says which. Either credit path needs a readable,
+    nonempty cast GUID (Codex on PR #134). The combat needs list's marker follows each
     member's basis: "was missing", "ran out", "cast", or "MISS" for a live read.
   - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
     live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw

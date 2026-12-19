@@ -2268,11 +2268,13 @@ local function ObserveCast(self, event, a1, a2, a3, a4)
         return false
     end
     if event == "UNIT_SPELLCAST_SUCCEEDED" then
-        if a1 ~= "player" or a3 == nil then return false end
+        -- A readable cast GUID too, for either path: an unreadable payload
+        -- teaches nothing (Codex P3 on #134). A secret one throws here.
+        if a1 ~= "player" or type(a2) ~= "string" or a2 == "" or a3 == nil then return false end
         local name = lib.API.SpellName(a3)
         if not name then return false end
         local changed = false
-        local c = J and a2 ~= nil and J[a2]
+        local c = J and J[a2]
         if c then
             J[a2] = nil
             if c.spellID == a3 then
@@ -4026,8 +4028,10 @@ local function PopRowTipKey(pr)
         return "refused:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._refused.retryAt)
     end
     -- An answer that is not this moment's read (r47, #130).
+    -- The spell cast is in the key: a single form after the Prayer renames it
+    -- (Codex P3 on #134).
     if pr._lastKnown and pr._def then
-        return pr._lastKnown .. ":" .. who .. ":" .. tostring(pr._def.id)
+        return pr._lastKnown .. ":" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._castSpell)
     end
     return nil
 end
@@ -4157,6 +4161,15 @@ end
 -- r44 copy built has only _castMembers (Codex F6 on #126).
 local function RaidListOf(r) return r._raidList or r._castMembers end
 
+-- A row's misses out of combat, split (r47, #130): read now (offline
+-- included), and not read now - remembered, or a clock that ran out. Both 0
+-- in combat, where the needs list says it per member.
+local function MissSplit(self, row)
+    if InCombatLockdown() or not row._members or not row._def then return 0, 0 end
+    local st = self.engine:GroupStat(row._members, row._def)
+    return st.nMissLive, st.nMiss - st.nMissLive
+end
+
 -- One aura pass for the whole refresh. Every row here is asking about the
 -- same members at the same instant, and each member's auras are walked once
 -- for all of them rather than once per buff (#6).
@@ -4184,12 +4197,13 @@ local function RefreshTimersBody(self)
     -- row's left click, when the host respects durations, arms once the group
     -- form drops under ten minutes, with no event to say so. Redraw that too,
     -- or the hint keeps saying "nothing to buff" over a click that casts.
-    -- And a hint that drew the last-known line (r47, #130): the reads can
-    -- open again out of combat, and the line must go when they do.
+    -- And the last-known line (r47, #130), on both edges: reads closing out
+    -- of combat add it, reads opening again take it away (Codex P2 on #134).
     local hr = self.hintRow
     if hr and hr._active and lib.API.IsMouseOver(hr)
         and (InCombatLockdown() or (hr._castMembers and self:RespectsDuration())
-             or (RaidListOf(hr) and (self:GroupMin() or 0) > 0) or hr._lastKnownHint)
+             or (RaidListOf(hr) and (self:GroupMin() or 0) > 0)
+             or hr._lastKnownHint or select(2, MissSplit(self, hr)) > 0)
     then
         self:ShowClickHint(hr)
     end
@@ -5018,14 +5032,15 @@ function Methods:ShowClickHint(row)
     local wantHints = not show or show() and true or false
     -- Out of combat, the misses that are not this moment's read (r47, #130),
     -- for the same reason: not a hint, so the setting does not hide them.
-    local missLive, missLast = 0, 0
-    if not InCombatLockdown() and row._members then
-        local st = self.engine:GroupStat(row._members, def)
-        missLive, missLast = st.nMissLive, st.nMiss - st.nMissLive
-    end
+    local missLive, missLast = MissSplit(self, row)
     row._lastKnownHint = missLast > 0
     local wantNeeds = InCombatLockdown() or missLast > 0
-    if not wantHints and not wantNeeds then return end
+    if not wantHints and not wantNeeds then
+        -- Nothing left to say: a tooltip this row drew earlier goes (Codex P2
+        -- on #134), not one another frame owns.
+        if GameTooltip:GetOwner() == row then ReleaseTooltip() end
+        return
+    end
 
     -- The popover opens on this same hover, so sit on the other side.
     local side = (self:PopoverSide(row) == "right") and "ANCHOR_LEFT" or "ANCHOR_RIGHT"
@@ -5086,7 +5101,8 @@ function Methods:ShowClickHint(row)
             GameTooltip:AddLine(missLive .. " missing now, " .. missLast .. " last known",
                 unpack(COLOUR.REMEMBERED))
         else
-            GameTooltip:AddLine("Missing at the last look: auras can't be read now.",
+            -- Remembered absences and clocks that ran out alike (Codex P3 on #134).
+            GameTooltip:AddLine("Last known: auras can't be read now.",
                 unpack(COLOUR.REMEMBERED))
         end
     end
