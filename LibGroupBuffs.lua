@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 47
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 48
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -2374,6 +2374,25 @@ function Methods:IsValidTarget(unit)
     return true
 end
 
+-- Whether a cast of `spell` (this def's) reaches a member, with
+-- API.SpellRange's answers (r48, #138). The client has no range to a member
+-- for a raid-wide group form: it lands around the caster and takes no target,
+-- and IsSpellInRange answers nil (measured 2026-12-19, the single form beside
+-- it answering). The single form's range is then the evidence: its 30 yards
+-- are inside the group form's area. A member out of the single form's range
+-- may still be reached, so that stays UNKNOWN, never OUT_RANGE. UnitIsVisible
+-- can't settle it: it was true for a member the cast did not reach.
+function Methods:Reach(unit, def, spell)
+    local range = lib.API.SpellRange(unit, spell)
+    if range == "UNKNOWN" and spell ~= nil and spell == def.grp
+        and self:IsRaidWide(def)
+        and lib.API.SpellRange(unit, def.sngl) == "IN_RANGE"
+    then
+        return "IN_RANGE"
+    end
+    return range
+end
+
 -- Who a click should land on: the first member actually missing the buff,
 -- else whoever has the least time left, else the first valid member.
 --   anyValid = true  (group spell): only changes which spell is range-checked.
@@ -2388,8 +2407,8 @@ end
 -- be the last-resort fallback.
 local function PickCandidate(self, members, def, anyValid, requireInRange, st, useRefusals)
     -- Range-check the spell this click will actually cast. Group spells can
-    -- reach further than the single forms, so testing the single spell would
-    -- rule out members the group spell reaches perfectly well.
+    -- reach further than the single forms, so a member out of the single
+    -- form's range is not ruled out for the group one (Reach: UNKNOWN).
     local spell
     if anyValid and def.hasGroup then
         spell = def.grp
@@ -2404,7 +2423,7 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
     local firstValid, bestUnit, bestRem = nil, nil, math.huge
     for _, m in ipairs(members) do
         if self:IsValidTarget(m.unit)
-            and (not requireInRange or lib.API.SpellRange(m.unit, spell) == "IN_RANGE")
+            and (not requireInRange or self:Reach(m.unit, def, spell) == "IN_RANGE")
         then
             local rem, state, cover, refused
             local known = st and st.byUnit and st.byUnit[m.unit]
@@ -2552,7 +2571,7 @@ end
 
 -- How many members a group cast would give something to (r45, #126), for the
 -- host's groupMin(). Each member counts once, on positive live evidence only:
--- castable, confirmed IN_RANGE of the group spell, a read this call saying no
+-- castable, confirmed in reach of the group spell (Reach), a read this call saying no
 -- covering aura (CoverOf's third return), the buff itself read live, and one
 -- of: missing; on the single form alone when the group form lasts longer
 -- (GroupOutlasts); a group form (or single-only form) under REFRESH_SEC.
@@ -2563,7 +2582,7 @@ function Methods:GroupNeeders(members, def)
     local outlasts = self:GroupOutlasts(def)
     local n = 0
     for _, m in ipairs(members) do
-        if self:IsValidTarget(m.unit) and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+        if self:IsValidTarget(m.unit) and self:Reach(m.unit, def, def.grp) == "IN_RANGE" then
             local cover, _, coverLive = self:CoverOf(m.unit, def)
             if cover == false and coverLive then
                 local rem, _, state, spell, basis = self:BuffRem(m.unit, def)
@@ -2622,14 +2641,14 @@ function Methods:PickRaidTarget(members, def, st, atClick)
                     local singleOnly, renewRem = GroupFormEvidence(self, m.unit, def, rem, spell, basis)
                     if singleOnly then
                         nSingle = nSingle + 1
-                        if rem < upRem and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                        if rem < upRem and self:Reach(m.unit, def, def.grp) == "IN_RANGE" then
                             upUnit, upRem = m.unit, rem
                         end
                     else
                         groupSeen = true
                     end
                     if renewRem and renewRem < REFRESH_SEC
-                        and lib.API.SpellRange(m.unit, def.grp) == "IN_RANGE" then
+                        and self:Reach(m.unit, def, def.grp) == "IN_RANGE" then
                         anyLow = true
                         if renewRem < lowRem then lowUnit, lowRem = m.unit, renewRem end
                     end
@@ -4085,7 +4104,7 @@ function Methods:ApplyPopRowVisuals(pr)
     else
         primarySpell = self.popLeft or engine:ClickSpells(def, self.soloLayout)
     end
-    local range = lib.API.SpellRange(unit, primarySpell)
+    local range = engine:Reach(unit, def, primarySpell)
     local dur = engine:DurationFor(def, buffDur, spell)
     local pct = has and UI.Pct(rem, dur) or 0
 

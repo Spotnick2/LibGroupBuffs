@@ -985,6 +985,14 @@ local function findSpell(spell)
     return any, anyID
 end
 
+-- Every raid-wide group form, by rank: ImplicitTarget 56 in SpellEffect
+-- (71542), an area around the caster.
+local GROUP_FORMS = {
+    [21562] = true, [21564] = true,                     -- Prayer of Fortitude
+    [27681] = true, [27683] = true,                     -- Prayer of Spirit, Shadow Protection
+    [23028] = true, [21849] = true, [21850] = true,     -- Arcane Brilliance, Gift of the Wild
+}
+
 C_Spell = {
     -- Measured on build 69913: by ID this resolves any spell in the client's
     -- database; by NAME it resolves only spells the player knows. Resolving a
@@ -1008,10 +1016,13 @@ C_Spell = {
         local info, id = findSpell(spell)
         if not info or not WoW.knownSpells[id] then return nil end
         -- WoW.range[unit] is a boolean, or a table keyed by spell name when a
-        -- test needs the spells to differ - the Prayers reach 40 yards where
-        -- the single-target forms reach 30.
+        -- test needs the spells to differ.
         local r = WoW.range[unit]
         if type(r) == "table" then return r[info.name] end
+        -- A group form has no range to a unit: the live client answers nil
+        -- with the spell known and the member in reach (#138, 2026-12-19).
+        -- Only a table entry above makes one answer.
+        if GROUP_FORMS[id] then return nil end
         return r
     end,
     SpellHasRange = function() return true end,

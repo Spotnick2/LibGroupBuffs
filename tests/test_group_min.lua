@@ -225,8 +225,11 @@ ui.popRows[1]:SetAttribute("spell1", GRP)   -- one button rewired alone, then th
 WoW.inCombat = true
 ui:RefreshTimers()
 H.eq(ui.pop.hdrTxt:GetText(), SNGL .. " / " .. GRP, "in combat, buttons that disagree name both forms")
-dot = dotAsks(ui.popRows[1])
-H.check(dot[GRP] and not dot[SNGL], "in combat a button's range dot is about the spell it carries")
+local realReach, dotSpell = lib.EngineMethods.Reach, nil
+lib.EngineMethods.Reach = function(self, unit, def, spell) dotSpell = spell; return realReach(self, unit, def, spell) end
+ui:ApplyPopRowVisuals(ui.popRows[1])
+lib.EngineMethods.Reach = realReach
+H.eq(dotSpell, GRP, "in combat a button's range dot is about the spell it carries")
 WoW.inCombat = false
 WoW.mouseOver[rows[1]] = nil
 WoW.range.raid3 = true

@@ -364,11 +364,31 @@ and the like name those sections.
   - The option governs the raid-wide **left** click only. The right click always casts the least
     time left, a group-only def's included (it casts the group spell). `RespectsDuration` reads it
     at every pick: a host that changes it calls `ui:ScheduleRefresh()` for the wired aim.
+  **What a group form reaches (`Engine:Reach(unit, def, spell)`, r48, #138).** The client has no
+  range to a member for a raid-wide group form. It lands around the caster and takes no target
+  (ImplicitTarget 56 in the 71542 tables), and `C_Spell.IsSpellInRange` answers **nil**, by name
+  and by ID, with the single form beside it answering. Measured with `/fp steps gb reach`, run
+  #862, 2026-12-19, a Priest and one party member in a dungeon:
+  - through r47 every group-form range read UNKNOWN, so `GroupNeeders` counted nobody, the refresh
+    and the upgrade never fired, and the popover's mark read "?" for everyone;
+  - the Prayer, cast with no target, landed past the single form's range and missed a member
+    farther away. **The reach in yards isn't measured:** instances give no distance, and the tables
+    hold both a 40 yd range and a 100 yd radius;
+  - `UnitIsVisible` was true for the member it missed, so it is no evidence of reach.
+    `SpellHasRange` is true for both forms, and `UnitInRange` is secret.
+
+  `Reach` is `API.SpellRange`, except that a raid-wide group form with no answer is `IN_RANGE` for
+  a member the single form (30 yd) has in range. Past that it stays UNKNOWN, never OUT_RANGE. Ask
+  it, not `API.SpellRange`, about any spell that may be a group form. The cost, accepted with
+  Codex: a member past 30 yd isn't counted, refreshed or upgraded, and shows "?". `PickTarget`
+  still falls back to ignoring range. The test stub answers nil for every group form unless a
+  test's `WoW.range[unit]` table names it: before r48 it answered, which is why the tests were
+  green.
   **Two exceptions under the option, at click time only (`atClick`).** Only the out-of-combat left
   `PreClick` and the hint that describes it pass it; the wired combat aim stays missing-only.
   - **The refresh (r44, #123):** a castable, uncovered member whose group form has under
     `REFRESH_SEC` (600 s, PallyPower's Greater Blessing cutoff; 240 s is its normal-blessing one)
-    left, confirmed `IN_RANGE` of `def.grp` (one out of reach would keep every row armed), on a
+    left, confirmed `IN_RANGE` by `Reach` (one out of reach would keep every row armed), on a
     **live** read. It is the GROUP form's time that counts, the one the cast renews: a member with
     both forms is judged on the group one, a single-only member on its own time, and a refused
     group-name read counts for nothing. It aims at the qualifying member with the least group form
@@ -385,7 +405,7 @@ and the like name those sections.
     and Priestly in its own follow-up). Without the declaration a single-form holder simply counts
     as buffed: an upgrade there would spend a reagent and twice the mana for no time. The refresh
     does not depend on it. The upgrade aims at a member who supplied its evidence and whom the
-    group spell is confirmed to reach (`IN_RANGE` of `def.grp`), the least time left first; with
+    group spell is confirmed to reach (`Reach`), the least time left first; with
     none in reach it arms nothing (Codex P2 on #122). One group-form holder, a remembered read or an unrecognised name withholds it; a
     missing member arms it first, as before. After one cast its target holds the group form, so the
     offer ends on every row: one reagent at most. The rebuild and `PostClick` wire the combat aim
@@ -398,7 +418,7 @@ and the like name those sections.
     left click would be the group form (after the solo rule, so never also keeps Shadow
     Protection's single form), on a raid-wide row, with a known single form.
     - **Who needs it** (`Engine:GroupNeeders(members, def)`): each member counts once, on positive
-      live evidence only: castable, `IN_RANGE` of `def.grp`, a cover read **this call** saying no
+      live evidence only: castable, `IN_RANGE` by `Reach`, a cover read **this call** saying no
       covering aura (`CoverOf`'s third return, `live`), the buff itself read live, and one of:
       missing; single-only when `GroupOutlasts`; a group form (or single-only form) under
       `REFRESH_SEC`. BLOCKED, UNKNOWN and remembered reads never count. It does not depend on
