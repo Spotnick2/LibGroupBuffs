@@ -325,4 +325,18 @@ H.check(strict.fill.real, "and a field that IS set reads back")
 H.eq(strict.Left, nil, "a template's region reads nil when no template made it")
 H.eq(strict.Text, nil, "and so does its text")
 
+------------------------------------------------------------
+-- A host's own vendor limit survives a fresh client (Codex on #146): Buffy's
+-- test_merchant defines it once, and reloads this stub for every case.
+------------------------------------------------------------
+
+WoW.reset()
+WoW.merchantItems = { { itemID = 17029 }, { itemID = 17029, maxStack = 5 }, { itemID = 17029, maxStack = false } }
+H.eq(GetMerchantItemMaxStack(1), 20, "the vendor's limit is 20 unless the item says otherwise")
+H.eq(GetMerchantItemMaxStack(2), 5, "an item's own limit")
+H.eq(GetMerchantItemMaxStack(3), nil, "and one the client doesn't give")
+GetMerchantItemMaxStack = function() return 18 end
+dofile("tests/wow_stubs.lua")
+H.eq(GetMerchantItemMaxStack(1), 18, "a test's own definition survives a reload of the stub")
+
 H.done("test_stub")

@@ -1118,8 +1118,9 @@ C_MerchantFrame = {
 function GetMerchantNumItems() return #WoW.merchantItems end
 function GetMerchantItemID(index) return WoW.merchantItems[index] and WoW.merchantItems[index].itemID end
 -- 20 measured for Sacred Candles (Buffy #130, run #892). An entry's maxStack overrides it, and
--- maxStack = false makes the limit unreadable.
-function GetMerchantItemMaxStack(index)
+-- maxStack = false makes the limit unreadable. One a test already defined stays, through every
+-- reload of this file: Buffy's test_merchant sets its own, written before this one (Codex on #146).
+GetMerchantItemMaxStack = rawget(_G, "GetMerchantItemMaxStack") or function(index)
     local item = WoW.merchantItems[index]
     if not item or item.maxStack == false then return nil end
     return item.maxStack or 20
