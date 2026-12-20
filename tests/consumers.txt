@@ -15,6 +15,6 @@
 #
 # name     repo                 commit                                     classes
 Buffy      Spotnick2/Buffy      76d4d63a0a56ca6c5a7cf1002b6f97b9598a6ca7   PRIEST DRUID MAGE
-Priestly   Spotnick2/priestly   97510cf72986d162ef6ca3f582831992a9cea5ca   PRIEST
+Priestly   Spotnick2/priestly   070d61d352d3f75e9065c61ed4f9519048b23f4b   PRIEST
 Magely     Spotnick2/Magely     056822e77c44031897afca5ae717c63bafe3fc72   MAGE
-Wildly     Spotnick2/Wildly     e0220e78d24b527b85581c22407594259165e557   DRUID
+Wildly     Spotnick2/Wildly     a26eb22458c7a7608dd1edd05a40e1f6142123a8   DRUID
