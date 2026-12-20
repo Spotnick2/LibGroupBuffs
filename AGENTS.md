@@ -895,8 +895,16 @@ puts the same working copy into the game for the pilot's in-game check.
 
 Every PR and push also runs the four real hosts' suites against the candidate. The hosts are
 listed in `tests/consumers.txt`, each at one reviewed commit (`name repo commit classes`). Bumping a
-host is a one-line PR here; Buffy #89 (the family manifest) reads that file, so keep its format.
-`tests/test_consumers.lua` requires exactly Buffy, Priestly, Magely and Wildly.
+host is a one-line PR here. `tests/test_consumers.lua` requires exactly Buffy, Priestly, Magely and
+Wildly.
+
+**Buffy's Family drift report reads that file too, so keep its format** (Buffy
+`Tools/family/drift.py`, Buffy #89; run weekly, by hand, and when Buffy's family code changes). Its
+part 1 reads `tests/consumers.txt` on this repo's main and says how far each host commit is behind
+that host's main. Being behind never fails it. Buffy's `Tools/family/reviewed.json` records the
+LibGroupBuffs main it last compared, so any later commit here, a host bump included, shows there as
+a move until Buffy records a new snapshot. Nothing needs doing here for that. The procedure is in
+Buffy's `docs/FAMILY.md`, "The family manifest".
 
 Each leg checks the host out at its commit, fetches LibGlass and the kit with **the host's own**
 `fetch_external.sh` and `fetch_kit.sh` (its pins, never this repo's), and runs every host
