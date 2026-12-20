@@ -14,7 +14,7 @@
 #   classes   the player classes it serves, for the coexistence smoke
 #
 # name     repo                 commit                                     classes
-Buffy      Spotnick2/Buffy      76d4d63a0a56ca6c5a7cf1002b6f97b9598a6ca7   PRIEST DRUID MAGE
+Buffy      Spotnick2/Buffy      1231e2900680df3f11bd2b8400793a8636fcbc3b   PRIEST DRUID MAGE
 Priestly   Spotnick2/priestly   0eabf0a186eec23ab1542a1340548c3357f2f542   PRIEST
-Magely     Spotnick2/Magely     056822e77c44031897afca5ae717c63bafe3fc72   MAGE
-Wildly     Spotnick2/Wildly     a26eb22458c7a7608dd1edd05a40e1f6142123a8   DRUID
+Magely     Spotnick2/Magely     2b68b05886ba344e3825e4859cf9d4c03e46ba70   MAGE
+Wildly     Spotnick2/Wildly     c916f711f38e43ef7fd747712eb8602df71f2bf8   DRUID
