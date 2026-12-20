@@ -244,38 +244,41 @@ local function vendorVisits()
         for _, p in ipairs(WoW.purchases) do n = n + p.quantity end
         return n
     end
-    -- 20 in the bags, a target of 80. Returns what the visit bought and whose chat line
-    -- reports it, then what reopening the vendor bought on top: once with nothing arrived
-    -- yet, once with part of it in the bags.
-    local function visit(standaloneOn, buffyOn)
+    -- One visit, 20 in the bags and a target of 80, then the vendor closed and opened
+    -- again twice: with nothing arrived yet, and with part of it in the bags. What was
+    -- bought is read from the purchase log, at the first opening and once every event
+    -- and timer has run; whose chat line reports it is a check of its own, since a late
+    -- purchase has nothing to report yet (Codex on #153).
+    local function visit(standaloneOn, buffyOn, bought, by, what)
         setS(R.enabled, standaloneOn)
         if B then setB(R.enabled, buffyOn) end
         WoW.itemCounts = { [R.item] = 20 }
         WoW.purchases, WoW.messages = {}, {}
         WoW.dispatch("MERCHANT_SHOW")
-        local n = total()
+        local first = total()
+        WoW.dispatch("MERCHANT_CLOSED")
         WoW.dispatch("MERCHANT_SHOW")
-        WoW.itemCounts = { [R.item] = 20 + math.floor(n / 3) }
+        WoW.itemCounts = { [R.item] = 20 + math.floor(first / 3) }
         WoW.dispatch("BAG_UPDATE_DELAYED")
+        WoW.dispatch("MERCHANT_CLOSED")
         WoW.dispatch("MERCHANT_SHOW")
-        local more = total() - n
-        WoW.itemCounts = { [R.item] = 20 + n + more }
+        WoW.itemCounts = { [R.item] = 20 + total() }
         WoW.dispatch("BAG_UPDATE_DELAYED")
+        WoW.dispatch("MERCHANT_CLOSED")
         WoW.flushTimers()
-        local by = {}
+        local said = {}
         for _, m in ipairs(WoW.messages) do
-            if m:find("Restock:", 1, true) then by[#by + 1] = m:match("%[(%a+)%]") or m end
+            if m:find("Restock:", 1, true) then said[#said + 1] = m:match("%[(%a+)%]") or m end
         end
-        return n .. " by " .. (by[1] and table.concat(by, "+") or "nobody"), more
+        eq(first, bought, L .. what .. ": bought at the first opening")
+        eq(total(), bought, L .. what .. ": bought in all, reopened vendor and timers included")
+        eq(table.concat(said, "+"), by, L .. what .. ": who reports it")
     end
 
-    local got, more
     if not B then
         eq(Buffy, nil, L .. "Buffy was never loaded")
-        got, more = visit(true)
-        eq(got, "60 by " .. HOST, L .. "without Buffy, " .. HOST .. " buys")
-        eq(more, 0, L .. "reopening the vendor while it's on its way buys nothing more")
-        eq((visit(false)), "0 by nobody", L .. "with its restocking off, it doesn't")
+        visit(true, nil, 60, HOST, "without Buffy, " .. HOST .. " restocks")
+        visit(false, nil, 0, "", "without Buffy, " .. HOST .. "'s restocking off")
         return
     end
 
@@ -283,20 +286,18 @@ local function vendorVisits()
     eq(recipe.enabledKey .. " " .. recipe.targetKey .. " " .. tostring(recipe.items()[1]),
         R.enabled .. " " .. R.target .. " " .. R.item, L .. "Buffy's recipe names the same keys and reagent")
 
-    got, more = visit(true, true)
-    eq(got, "60 by Buffy", L .. "both restocking: bought once, by Buffy")
-    eq(more, 0, L .. "reopening the vendor while it's on its way buys nothing more")
-    eq((visit(true, false)), "0 by nobody", L .. "Buffy's restocking off: " .. HOST .. " still buys nothing")
+    visit(true, true, 60, "Buffy", "both restocking")
+    visit(true, false, 0, "", "Buffy's restocking off")
 
     local real = C_AddOns.IsAddOnLoaded
     C_AddOns.IsAddOnLoaded = function() error("no answer") end
-    eq((visit(true, false)), "0 by nobody", L .. "IsAddOnLoaded raises an error: " .. HOST .. " buys nothing")
-    eq((visit(true, true)), "60 by Buffy", L .. "and with both restocking, Buffy buys once")
+    visit(true, false, 0, "", "IsAddOnLoaded raises an error, Buffy's restocking off")
+    visit(true, true, 60, "Buffy", "IsAddOnLoaded raises an error, both restocking")
     C_AddOns.IsAddOnLoaded = real
 
     -- The control: in this same client, the standalone was ready to buy in every visit above.
     addonsLoaded.Buffy = nil
-    eq((visit(true, false)), "60 by " .. HOST, L .. "(control) with Buffy reported not loaded, " .. HOST .. " buys")
+    visit(true, false, 60, HOST, "(control) Buffy reported not loaded")
     addonsLoaded.Buffy = true
 end
 
