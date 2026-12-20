@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests/coexist.sh - Buffy and one standalone in one mock client, in both load
-# orders (#107, PR B). The scenario is tests/coexist.lua.
+# orders (#107, PR B), then the standalone alone for its vendor visit (#149).
+# The scenario is tests/coexist.lua.
 #
 #   bash tests/coexist.sh <name> <host-dir> <buffy-dir> <candidate-lib> <out-dir>
 #
@@ -13,9 +14,9 @@
 # relative to the caller's directory.
 #
 # Each order runs in its own process from the standalone's root, so a failure
-# in one never hides the other. Raw output goes to
+# in one never hides another. Raw output goes to
 # <out-dir>/coexist-<order>.{out,exit}, the Markdown section to
-# <out-dir>/coexist.md and stdout. Exits non-zero unless both orders end on
+# <out-dir>/coexist.md and stdout. Exits non-zero unless every order ends on
 # "N passed, 0 failed" with exit status 0.
 set -uo pipefail
 
@@ -55,6 +56,7 @@ rev() { git -C "$1" rev-parse HEAD 2>/dev/null || echo "?"; }
     echo
     echo "One mock client: $name at \`$(rev "$host")\` keeping its .pkgmeta library tag \`${old:-?}\`,"
     echo "Buffy at \`$(rev "$buffy")\` carrying the candidate \`$(rev "$cand")\`."
+    echo "\`standalone-only\` never loads Buffy, so it runs the standalone's own library copy."
     echo
 } > "$out/coexist.md"
 
@@ -68,8 +70,9 @@ if [ -z "$old" ] || [ ! -f "$cand/tests/fixtures/LibGroupBuffs-$old.lua" ]; then
 fi
 
 status=0
+orders="standalone-first buffy-first standalone-only"
 { echo "| order | result |"; echo "|---|---|"; } >> "$out/coexist.md"
-for order in standalone-first buffy-first; do
+for order in $orders; do
     (cd "$host" && LIBGROUPBUFFS="$cand" BUFFY="$buffy" COEXIST_HOST="$name" COEXIST_ORDER="$order" \
         COEXIST_OLD="$old" timeout 600 "$LUA" "$here/coexist.lua") > "$out/coexist-$order.out" 2>&1
     code=$?
@@ -82,7 +85,7 @@ for order in standalone-first buffy-first; do
         echo "| $order | **FAIL** (exit $code) |" >> "$out/coexist.md"
     fi
 done
-for order in standalone-first buffy-first; do
+for order in $orders; do
     if [ "$(cat "$out/coexist-$order.exit")" != 0 ]; then
         { echo; echo "<details><summary>$order output</summary>"; echo; echo '```';
           tr -d '\r' < "$out/coexist-$order.out" | grep -E 'FAIL:|lua.*:|traceback|^[[:space:]]' | head -60

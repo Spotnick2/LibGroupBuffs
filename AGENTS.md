@@ -947,10 +947,20 @@ is `tests/test_ui_window.lua`'s case. `tests/coexist.lua` checks:
   reports name and both drop, and a foreign spell neither report names;
 - the windows: one's preview, minimize and close leave the other's rows alone; the standalone's
   preview over its minimized window shows it whole and gives the minimized layout back; a
-  minimize asked in combat lands after combat without touching a protected frame.
+  minimize asked in combat lands after combat without touching a protected frame;
+- a vendor visit (#149), under the owner's rule "Buffy always" (Buffy #130): with both restocking,
+  the reagent is bought once, by Buffy, and reopening the vendor before it arrives buys nothing
+  more; with Buffy's restocking off, or the client unable to say whether Buffy is loaded, the
+  standalone buys nothing. A control visit, with Buffy reported not loaded, shows the standalone
+  would have bought;
+- no error went to the client's error handler, where a host sends one from its settings page.
+
+A third run, `standalone-only`, never loads Buffy and does only the vendor visit: the standalone
+buys for itself, once.
 
 There is no base to compare with: every check must pass. It reads each host's one test seam
-(`Buffy.ui`, `.engine`, `.GB`, `.Material()`; `<Host>._test.ui`, `._test.engine`, `<Host>.GB`)
+(`Buffy.ui`, `.engine`, `.GB`, `.Material()`; `<Host>._test.ui`, `._test.engine`, `<Host>.GB`),
+plus `<Host>_SetConfig`, `Buffy.SetConfig` and `Buffy.class.restock` for the vendor visit,
 and stops naming the field when a host renames it. **Bumping a standalone to a new library tag
 needs that tag's fixture first** (the release's step 4); without it the leg fails as an
 infrastructure error. Locally:
