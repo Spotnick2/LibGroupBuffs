@@ -18,13 +18,15 @@
 --     here as it does in the client. A window an older copy built is
 --     tests/test_ui_window.lua's case ("A WINDOW built by an older copy");
 --     a host that ever builds its frames at load gets it here unchanged;
+--   * a third order, `standalone-only`, never loads Buffy. It runs the vendor
+--     visit alone: the standalone buys for itself once Buffy isn't there;
 --   * each addon's files get its own private `ns`, and its ADDON_LOADED fires
 --     after its files, before the next addon's; one PLAYER_LOGIN after both.
 --
 -- Run from the STANDALONE's root, so the mock client is its own: its kit pin,
 -- and its tests/wow_stubs.lua (the shared stub from LIBGROUPBUFFS plus its own
 -- globals). Buffy's globals and widget methods are added on top, as Buffy's
--- tests/harness.lua declares them. tests/coexist.sh runs both orders.
+-- tests/harness.lua declares them. tests/coexist.sh runs every order.
 --
 --   LIBGROUPBUFFS   the candidate library (the shared stub, Buffy's copy, the
 --                   fixtures and tests/consumers.txt are read from it)
@@ -33,12 +35,13 @@
 --   BUFFY_LIBGLASS  Buffy's LibGlass pin (default: LIBGLASS)
 --   WOWTESTKIT      the standalone's kit pin
 --   COEXIST_HOST    Priestly | Magely | Wildly
---   COEXIST_ORDER   standalone-first | buffy-first
+--   COEXIST_ORDER   standalone-first | buffy-first | standalone-only
 --   COEXIST_OLD     the standalone's .pkgmeta tag for the library, e.g. r39
 --
 -- What it reads of a host is the one seam each already has: Buffy.ui,
 -- Buffy.engine, Buffy.GB, Buffy.Material(); <Host>._test.ui, ._test.engine
--- and <Host>.GB. Spell inputs come from engine.defs, whatever file or private
+-- and <Host>.GB. The vendor visit adds <Host>_SetConfig, Buffy.SetConfig and
+-- Buffy.class.restock. Spell inputs come from engine.defs, whatever file or private
 -- ns built them. A renamed seam stops the run naming the host and the field.
 -- A Lua error anywhere stops this order with its traceback, on purpose.
 
@@ -59,8 +62,8 @@ local BGLASS = env("BUFFY_LIBGLASS", GLASS)
 local HOST   = env("COEXIST_HOST")
 local ORDER  = env("COEXIST_ORDER")
 local OLD    = env("COEXIST_OLD")
-assert(ORDER == "standalone-first" or ORDER == "buffy-first",
-    "coexist: COEXIST_ORDER is standalone-first or buffy-first, not " .. ORDER)
+assert(ORDER == "standalone-first" or ORDER == "buffy-first" or ORDER == "standalone-only",
+    "coexist: COEXIST_ORDER is standalone-first, buffy-first or standalone-only, not " .. ORDER)
 assert(OLD:match("^r%d+$"), "coexist: COEXIST_OLD is a release tag like r39, not " .. OLD)
 
 local function read(path)
@@ -102,6 +105,13 @@ WoW.allowMethod("SetNormalTexture", "SetPushedTexture", "SetHighlightTexture", "
     "EnableKeyboard")
 WoW.SetPlayerDefaults({ class = CLASS, name = "Coexist Testcase", level = 60 })
 WoW.reset()
+-- Which addons are loaded, as C_AddOns.IsAddOnLoaded answers it (loadedOrLoading, loaded;
+-- forever-api 71542). The shared stub has none, and each standalone's layer its own.
+local addonsLoaded = {}
+C_AddOns.IsAddOnLoaded = function(name)
+    local is = addonsLoaded[name] == true
+    return is, is
+end
 -- Both hosts register READY_CHECK at file load; refused, each owner must get
 -- its own record, and in standalone-first the first one survives the upgrade.
 WoW.refusedEvents.READY_CHECK = true
@@ -123,6 +133,7 @@ end
 -- ADDON_LOADED.
 local function loadAddon(name, root, glass, libFile)
     local ns = {}
+    addonsLoaded[name] = true
     xml(glass, "LibGlass-1.0.xml", name, ns)
     run(LIB .. "/LibStub/LibStub.lua", name, ns)
     run(libFile, name, ns)
@@ -154,10 +165,14 @@ local function loadStandalone()
     S = standaloneSeam()    -- captured before Buffy loads, in standalone-first
 end
 local function loadBuffy() loadAddon("Buffy", BUFFY, BGLASS, LIB .. "/LibGroupBuffs.lua") end
-if ORDER == "standalone-first" then loadStandalone(); loadBuffy() else loadBuffy(); loadStandalone() end
-if type(Buffy) ~= "table" then error("coexist: no Buffy global after its files loaded", 0) end
-B = { ui = seam(Buffy, "ui", "Buffy"), engine = seam(Buffy, "engine", "Buffy"), gb = seam(Buffy, "GB", "Buffy"),
-      material = seam(Buffy, "Material", "Buffy") }
+if ORDER == "buffy-first" then loadBuffy() end
+loadStandalone()
+if ORDER == "standalone-first" then loadBuffy() end
+if ORDER ~= "standalone-only" then
+    if type(Buffy) ~= "table" then error("coexist: no Buffy global after its files loaded", 0) end
+    B = { ui = seam(Buffy, "ui", "Buffy"), engine = seam(Buffy, "engine", "Buffy"), gb = seam(Buffy, "GB", "Buffy"),
+          material = seam(Buffy, "Material", "Buffy") }
+end
 
 -- The player knows both engines' spells, then logs in, in a party of five.
 for _, h in ipairs({ S, B }) do
@@ -191,6 +206,101 @@ WoW.dispatch("GROUP_JOINED")
 WoW.flushTimers()
 
 local L = HOST .. " " .. ORDER .. ": "
+
+local function finish()
+    eq(table.concat(handled, " | "), "", L .. "no error went to the client's error handler")
+    done("coexist " .. HOST .. " " .. ORDER)
+end
+
+-- ─── A vendor visit: "Buffy always" (#149, Buffy #130) ───────────────────────
+
+-- Both addons can restock the class's reagent. While Buffy is loaded the
+-- standalone buys nothing, even with Buffy's restocking off, and nothing
+-- either when the client can't say whether Buffy is loaded.
+--
+-- The reagent of the class's group form at Rank 1, and the two setting keys,
+-- which the addons share (Buffy's Family/ recipe, checked below).
+local RESTOCK = {
+    PRIEST = { item = 17028, enabled = "autoBuyCandles", target = "candleTarget" },   -- Holy Candle
+    DRUID  = { item = 17021, enabled = "autoBuyGift",    target = "giftTarget" },     -- Wild Berries
+    MAGE   = { item = 17020, enabled = "autoBuyPowder",  target = "powderTarget" },   -- Arcane Powder
+}
+local function vendorVisits()
+    local R = assert(RESTOCK[CLASS], "coexist: no restock reagent for " .. CLASS)
+    local setS = seam(_G, HOST .. "_SetConfig", "_G")
+    local setB = B and seam(Buffy, "SetConfig", "Buffy")
+    -- The rank the reagent depends on, read plainly: each def's grpID is its Rank 1.
+    for _, d in ipairs(S.engine.defs) do
+        for _, e in ipairs(WoW.spellbook) do if d.grp and e.name == d.grp then e.subText = "Rank 1" end end
+    end
+    WoW.dispatch("SPELLS_CHANGED")
+    WoW.merchantItems = { { itemID = R.item, price = 1, numAvailable = -1, stackCount = 1, isPurchasable = true } }
+    WoW.money = 1000000
+    setS(R.target, 80)
+    if B then setB(R.target, 80) end
+
+    local function total()
+        local n = 0
+        for _, p in ipairs(WoW.purchases) do n = n + p.quantity end
+        return n
+    end
+    -- 20 in the bags, a target of 80. Returns what the visit bought and whose chat line
+    -- reports it, then what reopening the vendor bought on top: once with nothing arrived
+    -- yet, once with part of it in the bags.
+    local function visit(standaloneOn, buffyOn)
+        setS(R.enabled, standaloneOn)
+        if B then setB(R.enabled, buffyOn) end
+        WoW.itemCounts = { [R.item] = 20 }
+        WoW.purchases, WoW.messages = {}, {}
+        WoW.dispatch("MERCHANT_SHOW")
+        local n = total()
+        WoW.dispatch("MERCHANT_SHOW")
+        WoW.itemCounts = { [R.item] = 20 + math.floor(n / 3) }
+        WoW.dispatch("BAG_UPDATE_DELAYED")
+        WoW.dispatch("MERCHANT_SHOW")
+        local more = total() - n
+        WoW.itemCounts = { [R.item] = 20 + n + more }
+        WoW.dispatch("BAG_UPDATE_DELAYED")
+        WoW.flushTimers()
+        local by = {}
+        for _, m in ipairs(WoW.messages) do
+            if m:find("Restock:", 1, true) then by[#by + 1] = m:match("%[(%a+)%]") or m end
+        end
+        return n .. " by " .. (by[1] and table.concat(by, "+") or "nobody"), more
+    end
+
+    local got, more
+    if not B then
+        eq(Buffy, nil, L .. "Buffy was never loaded")
+        got, more = visit(true)
+        eq(got, "60 by " .. HOST, L .. "without Buffy, " .. HOST .. " buys")
+        eq(more, 0, L .. "reopening the vendor while it's on its way buys nothing more")
+        eq((visit(false)), "0 by nobody", L .. "with its restocking off, it doesn't")
+        return
+    end
+
+    local recipe = seam(seam(Buffy, "class", "Buffy"), "restock", "Buffy.class")
+    eq(recipe.enabledKey .. " " .. recipe.targetKey .. " " .. tostring(recipe.items()[1]),
+        R.enabled .. " " .. R.target .. " " .. R.item, L .. "Buffy's recipe names the same keys and reagent")
+
+    got, more = visit(true, true)
+    eq(got, "60 by Buffy", L .. "both restocking: bought once, by Buffy")
+    eq(more, 0, L .. "reopening the vendor while it's on its way buys nothing more")
+    eq((visit(true, false)), "0 by nobody", L .. "Buffy's restocking off: " .. HOST .. " still buys nothing")
+
+    local real = C_AddOns.IsAddOnLoaded
+    C_AddOns.IsAddOnLoaded = function() error("no answer") end
+    eq((visit(true, false)), "0 by nobody", L .. "IsAddOnLoaded raises an error: " .. HOST .. " buys nothing")
+    eq((visit(true, true)), "60 by Buffy", L .. "and with both restocking, Buffy buys once")
+    C_AddOns.IsAddOnLoaded = real
+
+    -- The control: in this same client, the standalone was ready to buy in every visit above.
+    addonsLoaded.Buffy = nil
+    eq((visit(true, false)), "60 by " .. HOST, L .. "(control) with Buffy reported not loaded, " .. HOST .. " buys")
+    addonsLoaded.Buffy = true
+end
+
+if ORDER == "standalone-only" then vendorVisits(); finish() end   -- finish() ends the run
 
 -- ─── One library ─────────────────────────────────────────────────────────────
 
@@ -347,6 +457,5 @@ check(not S.ui.main:IsShown(), L .. HOST .. "'s window closes")
 check(B.ui.main:IsShown(), L .. "Buffy's stays open")
 eq(shown(B.ui), liveB, L .. "with its rows")
 
-eq(table.concat(handled, " | "), "", L .. "no error went to the client's error handler")
-
-done("coexist " .. HOST .. " " .. ORDER)
+vendorVisits()
+finish()
