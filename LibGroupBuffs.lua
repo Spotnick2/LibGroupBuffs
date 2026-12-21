@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 51
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 52
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -3079,6 +3079,10 @@ do -- UI ======================================================================
 --         groupMin = fn,       -- optional (r45): false or 0 = a raid-wide left click
 --                              -- never casts the group form; N = only when at least
 --                              -- N members need it, the single form below; absent = r44
+--         groupReagentCount = fn(def),   -- optional (r52): how many of the reagent def's
+--                              -- group form spends are in the bags. Exactly 0 = the left
+--                              -- click casts the single form; nil = unknown, or it
+--                              -- spends none: no change. Call RefreshFooter on BAG_UPDATE.
 --         getPos = function() return pos, whyNil end, setPos = function(pos) end,
 --         setVisible = function(visible) end,
 --         onLayout = function(ui) end, onVisibility = function(ui, visible) end,  -- optional
@@ -3423,7 +3427,7 @@ local function Fail(msg) error("LibGroupBuffs UI.New: " .. msg, 3) end
 
 local OPTIONAL_FUNCTIONS = {
     "appearance", "footerItems", "previewFooterItems", "alpha", "scale", "locked", "popoverSide", "showClickHints",
-    "growDirection", "buffDuration", "groupMin",
+    "growDirection", "buffDuration", "groupMin", "groupReagentCount",
     "getPos", "setPos", "setVisible", "onLayout", "onVisibility", "onCloseDeferred",
     "onTick", "onAppearance", "onMinimizeDeferred", "bodyStyle",
 }
@@ -4504,8 +4508,11 @@ end
 -- ─── Footer ─────────────────────────────────────────────────────────────────
 
 -- Counts and colours of the items currently laid out. Cheap; the ticker runs
--- it every few seconds and the addon calls it on BAG_UPDATE.
+-- it every few seconds and the addon calls it on BAG_UPDATE. So it is also
+-- where a reagent running out, or bought, is noticed (r52, #159): a click out
+-- of combat decides for itself, but what a fight inherits is wired by a rebuild.
 function Methods:RefreshFooter()
+    if self:SyncReagents() then self:ScheduleRefresh() end
     for i, btn in ipairs(self.footerBtns) do
         local item = self.footerItems[i]
         if item and btn:IsShown() then
@@ -4525,6 +4532,26 @@ function Methods:RefreshFooter()
             end
         end
     end
+end
+
+-- Whether the host says the reagent this def's group form spends is gone
+-- (r52, #159). Exactly 0: nil is unknown, or a group form that spends none.
+function Methods:NoReagent(def)
+    local f = self.host.groupReagentCount
+    return f ~= nil and def.grp ~= nil and f(def) == 0
+end
+
+-- Notes which defs are out of their reagent; true when that changed. Nothing
+-- in combat, where nothing can be rewired: the change is found after it.
+function Methods:SyncReagents()
+    if not self.host.groupReagentCount or self.previewGroups or InCombatLockdown() then return false end
+    local was, now, changed = self.noReagent or {}, {}, false
+    for _, def in ipairs(self.engine.defs) do
+        now[def.id] = self:NoReagent(def) or nil
+        if now[def.id] ~= was[def.id] then changed = true end
+    end
+    self.noReagent = now
+    return changed
 end
 
 -- Lays the footer out at y; returns the new y. Only called from a rebuild.
@@ -5141,7 +5168,9 @@ function Methods:GroupMin()
 end
 
 -- The form a left click casts: the solo rule (#123), then the host's
--- threshold (#126). The threshold applies only where the click would be the
+-- threshold (#126), then the reagent (r52, #159): with none left the client
+-- refuses the group form, and the single costs nothing. The second return is
+-- true when the reagent is why. The threshold applies only where the click would be the
 -- group form, the row is raid-wide and the player knows the single form;
 -- "never" comes after the solo rule, so it also keeps Shadow Protection's
 -- single form when solo.
@@ -5152,6 +5181,9 @@ function Methods:LeftForm(def, raidList, solo)
         if min == 0 or (min and self.engine:GroupNeeders(raidList, def) < min) then
             return def.sngl
         end
+    end
+    if spell and spell == def.grp and def.hasSingle and def.sngl and self:NoReagent(def) then
+        return def.sngl, true
     end
     return spell
 end
@@ -5200,7 +5232,7 @@ function Methods:PopLeftSpell(solo)
     if not def then return nil end
     local r = pop._anchorRow
     local raidList = r and r._def == def and RaidListOf(r) or nil
-    return self:LeftForm(def, raidList, solo)
+    return (self:LeftForm(def, raidList, solo))   -- one value: it goes into SetAttribute
 end
 
 -- Out of combat: the open popover's header, range dots and every button's
@@ -5316,6 +5348,15 @@ function Methods:ShowClickHint(row)
 
     if wantHints then
         describe("|cffaaaaaaLeft|r ", resolve(1))
+        -- Why it's the single form (r52, #159), or, in a fight that began with
+        -- the last one in the bags, why the wired group form now fails.
+        if InCombatLockdown() then
+            if def.grp and title == def.grp and self:NoReagent(def) then
+                GameTooltip:AddLine("       No reagent left in your bags: it can't be cast.", 1, 0.5, 0.5)
+            end
+        elseif row._members and select(2, self:LeftForm(def, RaidListOf(row), self:SoloNow())) then
+            GameTooltip:AddLine("       No reagent for " .. def.grp .. " in your bags.", 1, 0.5, 0.5)
+        end
         describe("|cffaaaaaaRight|r", resolve(2))
     end
     if missLast > 0 then
@@ -6170,6 +6211,7 @@ function Methods:Update()
         end
         return
     end
+    self:SyncReagents()   -- what this rebuild wires by, so the footer asks for no second one
     WithAuraPass(self, Rebuild)
 end
 
