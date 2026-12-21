@@ -129,11 +129,8 @@ H.eq(state("party1"), S.HAS, "party1 read with 600 s left")
 H.secrecy(true)
 ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
 local rem, _, sth, _, bh = E:BuffRem("party1", shadow)
-H.check(sth == S.HAS and bh == "remembered" and rem == 600, "a remembered HAS with time left is unchanged")
--- When its clock runs out, the cast still running says "?" instead of "ran out".
-WoW.now = 1000 + 700
-local ste, be = state("party1")
-H.check(ste == S.UNKNOWN and be == "cast", "a remembered HAS run out under a running cast: ?")
+H.check(sth == S.UNKNOWN and bh == "cast" and rem == 1200,
+    "recast over a remembered 600: the estimate, not the old time")
 WoW.now = 1000 + 1300
 local stx, bx = state("party1")
 H.check(stx == S.MISSING and bx == "expired", "and once the cast is over too: ran out")
@@ -493,6 +490,38 @@ WoW.now = 1000 + 1200
 H.eq(select(2, state("party1")), "remembered", "over: the remembered miss")
 H.eq(E:PickRaidTarget(members, shadow, E:GroupStat(members, shadow), true) ~= nil, true, "which arms the click")
 
+-- A recast over a remembered time (PR #160): the longer of the two, so a
+-- single under a Prayer still running, or a permanent buff, changes nothing.
+setup()
+H.secrecy(false)
+WoW.SetAura("player", GRP, 1200, 900)
+WoW.SetAura("party1", SNGL, 600, 180)
+WoW.SetAura("party2", SNGL, 600, 300)
+E:GroupStat(members, shadow)
+H.secrecy(true)
+H.eq(E:PickTarget(members, shadow, false), "party1", "the single form goes to the lowest")
+ev("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "R1", SNGL_ID)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", "R1", SNGL_ID)
+H.eq((E:BuffRem("party1", shadow)), 600, "just rebuffed: the cast's time, not the old 180")
+H.eq(E:PickTarget(members, shadow, false), "party2", "and the next click goes to the next one")
+ev("UNIT_SPELLCAST_SENT", "player", NAMES.player, "R2", SNGL_ID)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", "R2", SNGL_ID)
+local pr9, _, ps9, psp9 = E:BuffRem("player", shadow)
+H.check(pr9 == 900 and ps9 == S.HAS and psp9 == GRP, "a single over 900 s of Prayer: the Prayer's stands")
+H.eq(E:PickTarget(members, shadow, false, E:GroupStat(members, shadow)), "party2", "from the row's states too")
+WoW.now = 1000 + 60
+ev("UNIT_SPELLCAST_SENT", "player", NAMES.party2, "R3", SNGL_ID)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", "R3", SNGL_ID)
+H.eq(E:PickTarget(members, shadow, false), "party1",
+    "estimates of 540 and 600 beside a remembered 840: the lowest, not the only one read")
+setup()
+H.secrecy(false)
+WoW.SetAura("party2", SNGL)   -- no end time: permanent
+E:GroupStat(members, shadow)
+H.secrecy(true)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+H.eq(select(2, state("party2")), "remembered", "a permanent one stays")
+
 -- A member never read runs out of it too, whoever looks first.
 local function neverRead()
     WoW.reset()
@@ -725,6 +754,8 @@ single(NAMES.player)
 dui:RefreshTimers()
 H.eq(shows(), UI.FmtTime(600), "an estimated 600 under a remembered 1000: the estimate")
 H.check(same(colour(drow.timer), EST), "muted")
+-- Nobody is known to be missing it, so the bar isn't the colour that says so.
+H.check(same(drow.fill:Colour(), { 0.30, 0.30, 0.30 }), "on a grey bar, not yellow")
 closed(false)
 
 -- Two estimates: the lower. And hovered over a row nobody was ever read on,

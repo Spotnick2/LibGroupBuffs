@@ -554,15 +554,17 @@ and the like name those sections.
     form's seed (`grpDuration` for the group form). While reads are BLOCKED and it runs,
     `BuffRem` answers **UNKNOWN with basis "cast"** for a `missing` record, a HAS whose clock ran
     out, or no record: **never HAS**, since a member out of reach got nothing. A remembered
-    HAS with time left is unchanged. Any live read drops the entry.
+    HAS that would outlast the cast is unchanged; a shorter one gives way to the cast (r51: a single
+    click aims at the lowest HAS, so it kept going back to the member just rebuffed). Any live read
+    drops the entry.
     `MemberState` keeps "cast" when the cover is unknown. Pickers and `GroupNeeders` are unchanged.
   - **The estimated timer** (r51, #155; the owner's choice over r47's "?"). Reads can stay refused
     **out of combat** for the rest of a dungeon: Mor Grayhoof (Lower Blackrock Spire, encounter 3761)
     sends `ENCOUNTER_START` and never `ENCOUNTER_END`, and the Encounter restriction then stays on
     until the group leaves (GlassPearls' LootBossProbe). No aura API answers in that state.
     - `BuffRem`'s `rem` is the time left from the cast. **UNKNOWN with `rem > 0` is the estimate**:
-      no new state, so pickers, `GroupNeeders`, `allHave` and `nUnknown` are unchanged. Read the
-      state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
+      no new state, so what counts as missing, `GroupNeeders`, `allHave` and `nUnknown` are unchanged.
+      `PickTarget`'s top-up ranks it by its time among the HAS. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
       aura said. The row shows the lower of the two, an estimate in `STATE_COLOUR.ESTIMATED`.
     - It can be wrong, so it's never drawn as a live time: in the reported run an enemy dispelled two
       of five members within three minutes.

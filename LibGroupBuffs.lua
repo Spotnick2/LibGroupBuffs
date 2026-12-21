@@ -1715,8 +1715,9 @@ end
 -- nothing, and a dispel ends it unseen. So it never makes anybody HAS. While
 -- the reads are closed it turns a remembered absence (or a buff whose clock
 -- ran out, or nothing seen at all) into UNKNOWN with basis "cast", not MISS.
--- A remembered buff with time left is left as it is. Any live read of the
--- member drops it, and so does their death.
+-- A remembered buff that lasts longer is left as it is; one that ends sooner
+-- was renewed (r51). Any live read of the member drops it, and so does their
+-- death.
 --
 -- Its remaining time is an ESTIMATE, counted from the cast (r51, #155), and
 -- UNKNOWN with time left is what says so. The reads can stay closed out of
@@ -1894,10 +1895,12 @@ function Methods:BuffRem(unit, def)
     else
         r = math.max(0, cached.exp - GetTime())
     end
+    -- Renewed by the player's own cast since, as far as anyone can tell (any
+    -- live read would have dropped the cast): the old time would have a single
+    -- click aim at the member just rebuffed until it ran out (PR #160). A
+    -- cast that ends sooner changes nothing.
+    if cast and castRem > r then return castRem, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
     if r > 0 then return r, cached.dur, ST_HAS, cached.spell, "remembered" end
-    -- Renewed by the player's own cast before it ran out, as far as anyone
-    -- can tell.
-    if cast then return castRem, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
     -- Its own clock ran out during the fight, which is arithmetic rather than
     -- a read: that much can still be known.
     return 0, cached.dur, ST_MISSING, cached.spell, "expired"
@@ -2501,7 +2504,7 @@ end
 --   anyValid = false (single target): range-checked against the single form.
 -- A member whose auras cannot be read is never picked as "missing" - under
 -- combat secrecy that would aim at the first name in the list - but can still
--- be the last-resort fallback.
+-- be the last-resort fallback. One with an estimated time (r51) is ranked by it.
 local function PickCandidate(self, members, def, anyValid, requireInRange, st, useRefusals)
     -- Range-check the spell this click will actually cast. Group spells can
     -- reach further than the single forms, so a member out of the single
@@ -2537,7 +2540,9 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
             if not cover and not (single and refused) then
                 firstValid = firstValid or m.unit
                 if state == ST_MISSING then return m.unit end
-                if state == ST_HAS and rem < bestRem then
+                -- An estimate ranks by its time too (r51): the top-up goes to
+                -- whoever runs out first.
+                if (state == ST_HAS or rem > 0) and rem < bestRem then
                     bestRem = rem
                     bestUnit = m.unit
                 end
@@ -4099,7 +4104,9 @@ function Methods:ApplyRowVisuals(r, st)
     -- higher than the flat version used: the bar sits on glass rather than on
     -- an opaque dialog background, and a faint fill over a translucent panel
     -- reads as neither colour.
-    if st.nUnknown == st.nTotal then
+    -- Grey too when nobody is missing it but some of it is estimated (r51).
+    local nEst = st.nEst or 0
+    if st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
         SetFill(r, ROW_H, 0.30, 0.30, 0.30, 0.75)
     elseif st.allHave then
         SetFill(r, ROW_H, 0.10, 0.65, 0.20, 0.80)
@@ -4128,7 +4135,7 @@ function Methods:ApplyRowVisuals(r, st)
 
     -- The lowest time in the row, and whether it's an estimate (r51, #155). A
     -- preview's sample has none.
-    local estimated = (st.nEst or 0) > 0 and (st.minR <= 0 or st.estR < st.minR)
+    local estimated = nEst > 0 and (st.minR <= 0 or st.estR < st.minR)
     if estimated then
         r.timer:SetText(UI.FmtTime(st.estR))
         r.timer:SetTextColor(unpack(COLOUR.ESTIMATED))
