@@ -613,6 +613,42 @@ H.eq((E:BuffRem("party2", shadow)), 800, "offline at the second Prayer: the firs
 H.eq((E:BuffRem("party1", shadow)), 1200, "the others have the second's")
 H.secrecy(false)
 
+-- Death ends a remembered buff too (Codex P2 on #160): the pre-death time must
+-- not come back once the estimate is gone.
+local function diesWith(remaining, recast, seenBy, what)
+    setup()
+    H.secrecy(false)
+    for _, u in ipairs({ "player", "party1", "party2" }) do WoW.SetAura(u, GRP, 1200, remaining) end
+    E:GroupStat(members, shadow)
+    H.secrecy(true)
+    if recast then ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID) end
+    party2({ dead = true })
+    if seenBy == "read" then state("party2")
+    else ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID) end
+    party2()
+    local r, _, s, _, b = E:BuffRem("party2", shadow)
+    H.check(r == 0 and s == S.MISSING and b == "remembered", what .. ": missing after the rez, got " .. tostring(b) .. " " .. r)
+    H.check(E:PickRaidTarget(members, shadow, E:GroupStat(members, shadow), true) ~= nil,
+        what .. ": a click that respects durations casts")
+    H.eq(E:GroupNeeders(members, shadow), 0, what .. ": groupMin still counts live reads only")
+    H.check(select(3, E:BuffRem("party1", shadow)) ~= S.MISSING, what .. ": the others keep theirs")
+end
+diesWith(300, true, "read", "recast over 300, death seen by a read")
+diesWith(300, true, "cast", "recast over 300, dead at the next Prayer")
+diesWith(900, false, "read", "remembered 900, no cast")
+diesWith(1200, false, "cast", "remembered 1200, dead at the Prayer")
+setup()
+H.secrecy(false)
+WoW.SetAura("party2", GRP, 1200, 900)
+E:GroupStat(members, shadow)
+H.secrecy(true)
+party2({ dead = true })
+global("UnitIsFeignDeath", function(u) return u == "party2" end)
+H.eq((E:BuffRem("party2", shadow)), 900, "a feigning one keeps it")
+global("UnitIsFeignDeath", nil)
+party2()
+H.secrecy(false)
+
 -- A cover never looked at keeps the estimate, in the row as in the popover.
 WoW.reset()
 H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
@@ -776,6 +812,64 @@ WoW.now = WoW.now + 100
 single(NAMES.party1)
 dui:RefreshTimers()
 H.eq(shows(), UI.FmtTime(600), "a single's 600 under the Prayer's 1100")
+WoW.mouseOver[drow] = nil
+closed(false)
+
+-- An estimate that ends with the cover unreadable: still unknown, since a cast
+-- might be refused, but the reason is said (Codex P3 on #160).
+open()
+WoW.DefineSpell(460940, "Might of Stormwind")
+dh.def("shadow").coveredBy = { 460940 }
+closed(true)
+dui:Update()
+drow = shadowRow()
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+dui:RowEnter(drow)
+WoW.mouseOver[drow] = true
+WoW.now = WoW.now + 1200
+dui:RefreshTimers()
+H.eq(shows(), "?", "ran out, cover unknown: ?")
+H.check(WoW.tooltipText():find("3 ran out; not read since.", 1, true) ~= nil
+    and WoW.tooltipText():find("estimated", 1, true) == nil, "the row's tooltip says why: " .. WoW.tooltipText())
+local ust = dh.engine:GroupStat(drow._members, dh.def("shadow"))
+H.check(ust.nUnknown == 3 and ust.nMiss == 0 and ust.byUnit.party1.state == S.UNKNOWN
+    and ust.byUnit.party1.rem == 0, "unknown, not missing")
+H.eq(dh.engine:PickRaidTarget(drow._members, dh.def("shadow"), ust, true), nil, "and it arms no click")
+WoW.mouseOver[drow] = nil
+dpr = dui.popRows[1]
+dpr._active, dpr._unit, dpr._def = true, "party1", dh.def("shadow")
+WoW.mouseOver[dpr] = true
+WoW.clearTooltip()
+dui:ApplyPopRowVisuals(dpr)
+H.eq(dpr.timeTxt:GetText(), "?", "the popover says ? too")
+H.check(WoW.tooltipText():find("Its time ran out; not read since.", 1, true) ~= nil,
+    "and why: " .. WoW.tooltipText())
+WoW.mouseOver[dpr] = nil
+WoW.inCombat = true
+WoW.clearTooltip()
+dui:ShowClickHint(drow)
+H.check(WoW.tooltipText():find(NAMES.party1 .. "  ran out", 1, true) ~= nil,
+    "the needs list as well: " .. WoW.tooltipText())
+H.check(WoW.tooltipText():find("not read since", 1, true) == nil, "said once: " .. WoW.tooltipText())
+WoW.inCombat = false
+closed(false)
+
+-- A remembered buff running out the same way, under a tooltip with nothing to
+-- say about it yet: the tick adds the line.
+open()
+for _, u in ipairs({ "player", "party1", "party2" }) do WoW.SetAura(u, GRP, 1200, 100) end
+dui:Update()
+drow = shadowRow()
+WoW.DefineSpell(460940, "Might of Stormwind")
+dh.def("shadow").coveredBy = { 460940 }
+closed(true)
+dui:RowEnter(drow)
+WoW.mouseOver[drow] = true
+H.eq(drow._lastKnownHint, false, "counting down: nothing to add")
+WoW.now = WoW.now + 100
+dui:RefreshTimers()
+H.check(WoW.tooltipText():find("3 ran out; not read since.", 1, true) ~= nil,
+    "run out while hovered: said: " .. WoW.tooltipText())
 WoW.mouseOver[drow] = nil
 closed(false)
 

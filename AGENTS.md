@@ -569,10 +569,13 @@ and the like name those sections.
     - It can be wrong, so it's never drawn as a live time: in the reported run an enemy dispelled two
       of five members within three minutes.
     - **Who gets none:** a member offline, not visible (`UnitIsVisible` false; true proves nothing) or
-      dead when the Prayer lands. Death drops an entry (the buffs come off as they die, measured),
-      but only a death the library sees. Range isn't asked (#138).
+      dead when the Prayer lands. A death ends the entry and a remembered buff alike (`ForgetDead`:
+      they come off as the member dies, measured), leaving a remembered absence, but only a death the
+      library sees. Range isn't asked (#138).
     - At its end the member reads as before the cast, and one never read becomes "expired" (`FinishCast`,
       also from `PruneCache`: an hour-long entry would otherwise be pruned before anyone read it).
+      With the cover unreadable the state stays UNKNOWN and "expired" is the reason shown
+      (`GroupStat`'s `nRanOut`).
     - The tooltips say "Estimated from your <spell>; auras can't be read now.", the row "N estimated
       from your cast". The combat needs list counts them on that line and not among those who need it.
   - **A remembered MISS is drawn apart**, in and out of combat. `GroupStat.nMissLive` counts misses
