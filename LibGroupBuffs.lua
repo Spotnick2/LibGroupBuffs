@@ -4571,6 +4571,7 @@ end
 local function SavePosition(self)
     if self.previewGroups then return end
     local point, _, relPoint, x, y = self.main:GetPoint()
+    if not point then return end    -- not placed yet: nothing to save
     Call(self.host.setPos, { point = point, relPoint = relPoint, x = x, y = y })
 end
 
@@ -4609,6 +4610,7 @@ function Methods:DragStart()
     -- The main frame parents secure buttons, which makes moving it a
     -- protected action in combat.
     if InCombatLockdown() then return end
+    self.dragging = true
     self.main:StartMoving()
 end
 
@@ -4630,7 +4632,11 @@ function Methods:DragStop()
     -- next login.
     self.dragPending = false
     self.main:StopMovingOrSizing()
-    if self.previewGroups then return end
+    -- The handle reports a stop even when DragStart refused the start (a
+    -- preview, the lock, combat): only a drag that ran has a place to save.
+    local dragged = self.dragging
+    self.dragging = false
+    if self.previewGroups or not dragged then return end
     if Call(self.host.locked) then return end
     local growth = GrowthDirection(self)
     if growth then AnchorEdge(self.main, growth)

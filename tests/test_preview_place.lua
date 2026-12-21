@@ -188,6 +188,63 @@ do
     H.eq(rect(ui.main), rect(fresh.ui.main), "the live window then opens at the default spot")
 end
 
+-- The drag handle reports a stop even when the start was refused, and in combat
+-- that stop waits for the end of the fight. A host may end the preview first
+-- (Buffy does), which leaves a window never laid out live with no anchor: the
+-- late stop has nothing to save (Codex on #156).
+do
+    local host = newHost("down", CENTER)
+    local ui = host.ui
+    ui:SetPreview(5); ui:Update()
+    WoW.inCombat = true
+    H.runScript(ui.main.dragHandle, "OnDragStart")
+    H.runScript(ui.main.dragHandle, "OnDragStop")
+    WoW.inCombat = false
+    ui:SetPreview(nil)
+    ui:Close()
+    ui:OnCombatEnd()
+    H.eq(saved(host), "CENTER/CENTER 120.00,80.00", "a refused drag of the preview leaves the saved position")
+    ui:Update()
+    local fresh = newHost("down", CENTER)
+    fresh.ui:Update()
+    H.eq(rect(ui.main), rect(fresh.ui.main), "and the live window opens there")
+end
+
+-- The same on the live window: a drag refused in combat saves nothing after it,
+-- even when an earlier one ran.
+do
+    local host = newHost(nil, CENTER)
+    local ui = host.ui
+    ui:Update()
+    H.runScript(ui.main.dragHandle, "OnDragStart")
+    H.runScript(ui.main.dragHandle, "OnDragStop")
+    host.saved.pos = nil
+    WoW.inCombat = true
+    H.runScript(ui.main.dragHandle, "OnDragStart")
+    H.runScript(ui.main.dragHandle, "OnDragStop")
+    WoW.inCombat = false
+    ui:OnCombatEnd()
+    H.eq(saved(host), "none", "a drag refused in combat saves no position")
+end
+
+-- A live drag still held when a preview starts, is reset and ends: the release
+-- finds a window with no anchor yet, and saves nothing.
+do
+    local host = newHost("down", CENTER)
+    local ui = host.ui
+    ui:Update()
+    H.runScript(ui.main.dragHandle, "OnDragStart")
+    ui:SetPreview(5); ui:Update()
+    ui:ResetPosition()
+    ui:SetPreview(nil)
+    H.runScript(ui.main.dragHandle, "OnDragStop")
+    H.eq(saved(host), "none", "a release with no anchor saves nothing")
+    ui:Update()
+    local fresh = newHost("down", nil)
+    fresh.ui:Update()
+    H.eq(rect(ui.main), rect(fresh.ui.main), "and the reset holds")
+end
+
 -- A preview an older copy started kept no place: its end leaves the window be.
 do
     local host = newHost("down", CENTER)

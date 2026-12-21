@@ -199,6 +199,8 @@ and the like name those sections.
     `SavePosition` does nothing meanwhile. A window not yet placed, or reset during the
     preview, goes back to having no anchor, and the next rebuild places it at its own size.
     A `growDirection` changed during a preview converts in that rebuild too.
+    The drag handle reports a stop even when `DragStart` refused the start, so `DragStop`
+    saves only after a drag that ran (`ui.dragging`), and never a window with no anchor.
     Companion hosts must honor `IsMinimized()` in `onLayout` before opting in; existing
     visibility/tick contracts remain unchanged. Header position is normalized to a top
     anchor on layout transitions and minimized drag saves, so resizing preserves it.
