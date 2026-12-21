@@ -4185,9 +4185,9 @@ local function PopRowTipKey(pr)
         return "cover:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. pr._cover
     end
     if pr._refused and pr._def then
-        -- With an estimate beside it (r51), whose spell the tooltip names.
+        -- With what the "?", MISS or time beside it rests on (r51).
         return "refused:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._refused.retryAt)
-            .. ":" .. tostring(pr._castSpell)
+            .. ":" .. tostring(pr._lastKnown) .. ":" .. tostring(pr._castSpell)
     end
     -- An answer that is not this moment's read (r47, #130).
     -- The spell cast is in the key: a single form after the Prayer renames it
@@ -5011,9 +5011,19 @@ function Methods:PopRowPostClick(pr)
     self:ScheduleRefresh()
 end
 
--- What an estimated time rests on (r51, #155).
-local function EstimateText(pr)
-    return "Estimated from your " .. (pr._castSpell or "cast") .. "; auras can't be read now."
+-- What a member's MISS, "?" or time rests on, when it is not a read (#130):
+-- one line, the same with a refusal beside it or not (Codex P3 on #160).
+-- Fixed wording: the tooltip is drawn once while the pointer rests.
+local function AddReason(pr)
+    if pr._lastKnown == "cast" then
+        GameTooltip:AddLine("Estimated from your " .. (pr._castSpell or "cast") .. "; auras can't be read now.",
+            unpack(COLOUR.ESTIMATED))
+    elseif pr._lastKnown == "expired" then
+        GameTooltip:AddLine("Its time ran out; not read since.", unpack(COLOUR.REMEMBERED))
+    elseif pr._lastKnown then
+        GameTooltip:AddLine("Missing at the last look; auras can't be read now.",
+            unpack(COLOUR.REMEMBERED))
+    end
 end
 
 function Methods:PopRowEnter(pr)
@@ -5043,24 +5053,12 @@ function Methods:PopRowEnter(pr)
         GameTooltip:AddLine((def.sngl or "This buff") .. " was refused on them:", unpack(COLOUR.COVERED))
         GameTooltip:AddLine("a more powerful spell is already active.", unpack(COLOUR.COVERED))
         GameTooltip:AddLine("The window's clicks skip them for up to 30 seconds.", 0.7, 0.7, 0.7)
-        -- Another form of it went out to them, and that is the time shown.
-        if pr._lastKnown == "cast" then
-            GameTooltip:AddLine(EstimateText(pr), unpack(COLOUR.ESTIMATED))
-        end
+        AddReason(pr)
         GameTooltip:Show()
     elseif pr._unit and pr._lastKnown and pr._def then
-        -- What the row's MISS or time rests on, when it is not a read (#130).
-        -- Fixed wording: the tooltip is drawn once while the pointer rests.
         OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
         GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 1, 1, 1)
-        if pr._lastKnown == "cast" then
-            GameTooltip:AddLine(EstimateText(pr), unpack(COLOUR.ESTIMATED))
-        elseif pr._lastKnown == "expired" then
-            GameTooltip:AddLine("Its time ran out; not read since.", unpack(COLOUR.REMEMBERED))
-        else
-            GameTooltip:AddLine("Missing at the last look; auras can't be read now.",
-                unpack(COLOUR.REMEMBERED))
-        end
+        AddReason(pr)
         GameTooltip:Show()
     end
 end

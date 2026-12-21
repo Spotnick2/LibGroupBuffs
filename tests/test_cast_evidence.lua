@@ -844,6 +844,37 @@ dui:ApplyPopRowVisuals(dpr)
 H.eq(dpr.timeTxt:GetText(), "?", "the popover says ? too")
 H.check(WoW.tooltipText():find("Its time ran out; not read since.", 1, true) ~= nil,
     "and why: " .. WoW.tooltipText())
+-- With a refusal running, both are said, and the tooltip under the pointer
+-- follows the timer's end (Codex P3 on #160).
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+WoW.now = WoW.now + 1195
+dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "X1", SNGL_ID)
+dui:RefusalEvent("UNIT_SPELLCAST_FAILED", "player", "X1", SNGL_ID)
+dui:RefusalEvent("UI_ERROR_MESSAGE", 57, BOUNCED)
+dui:ApplyPopRowVisuals(dpr)
+local xt = WoW.tooltipText()
+H.check(xt:find("was refused on them", 1, true) ~= nil and xt:find("Estimated from your " .. GRP, 1, true) ~= nil,
+    "refused with 5 s of estimate left: " .. xt)
+WoW.now = WoW.now + 5
+dui:ApplyPopRowVisuals(dpr)
+xt = WoW.tooltipText()
+H.check(xt:find("was refused on them", 1, true) ~= nil and xt:find("Its time ran out; not read since.", 1, true) ~= nil
+    and xt:find("Estimated", 1, true) == nil, "then refused, and ran out: " .. xt)
+-- A single that landed, the next one refused, then the Prayer: renamed.
+single(NAMES.party1)
+dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "X2", SNGL_ID)
+dui:RefusalEvent("UNIT_SPELLCAST_FAILED", "player", "X2", SNGL_ID)
+dui:RefusalEvent("UI_ERROR_MESSAGE", 57, BOUNCED)
+dui:ApplyPopRowVisuals(dpr)
+H.check(WoW.tooltipText():find("Estimated from your " .. SNGL .. ";", 1, true) ~= nil,
+    "refused, on the single's estimate: " .. WoW.tooltipText())
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+dui:ApplyPopRowVisuals(dpr)
+xt = WoW.tooltipText()
+H.check(xt:find("was refused on them", 1, true) ~= nil and xt:find("Estimated from your " .. GRP .. ";", 1, true) ~= nil,
+    "the Prayer renames it: " .. xt)
+WoW.now = WoW.now + 1200
+dui:ApplyPopRowVisuals(dpr)
 WoW.mouseOver[dpr] = nil
 WoW.inCombat = true
 WoW.clearTooltip()
