@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 49
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 50
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -4567,9 +4567,41 @@ local function GrowthDirection(self)
     return (direction == "up" or direction == "down") and direction or nil
 end
 
+-- The live window's position only: where a preview stands is never saved (#154).
 local function SavePosition(self)
+    if self.previewGroups then return end
     local point, _, relPoint, x, y = self.main:GetPoint()
+    if not point then return end    -- not placed yet: nothing to save
     Call(self.host.setPos, { point = point, relPoint = relPoint, x = x, y = y })
+end
+
+-- A preview draws in the live window's own frame, and AnchorEdge converts by
+-- the size the frame has: five or eight groups' would move the live window by
+-- half the difference, or all of it (#154). So its place is put aside while a
+-- preview runs: the anchor, the size it was laid out at, and whether that was
+-- minimized. No `point` means it has no place yet, and the first rebuild
+-- without a preview gives it the saved one, or the default, at its own size.
+local function KeepLivePlace(self)
+    local main, place = self.main, {}
+    if main and main:GetPoint() then
+        place.point, place.relativeTo, place.relPoint, place.x, place.y = main:GetPoint()
+        place.width, place.height = main:GetWidth(), main:GetHeight()
+        place.minimized, place.moved = main._minimized, self.moved
+    end
+    self.livePlace = place
+end
+
+-- Nothing to put back when an older copy started the preview: it kept nothing.
+local function RestoreLivePlace(self)
+    local main, place = self.main, self.livePlace
+    self.livePlace = nil
+    if not (main and place) then return end
+    main:ClearAllPoints()
+    self.moved = place.moved or false
+    if not place.point then return end
+    main._minimized = place.minimized
+    main:SetSize(place.width, place.height)
+    main:SetPoint(place.point, place.relativeTo or UIParent, place.relPoint, place.x, place.y)
 end
 
 function Methods:DragStart()
@@ -4578,6 +4610,7 @@ function Methods:DragStart()
     -- The main frame parents secure buttons, which makes moving it a
     -- protected action in combat.
     if InCombatLockdown() then return end
+    self.dragging = true
     self.main:StartMoving()
 end
 
@@ -4599,7 +4632,11 @@ function Methods:DragStop()
     -- next login.
     self.dragPending = false
     self.main:StopMovingOrSizing()
-    if self.previewGroups then return end
+    -- The handle reports a stop even when DragStart refused the start (a
+    -- preview, the lock, combat): only a drag that ran has a place to save.
+    local dragged = self.dragging
+    self.dragging = false
+    if self.previewGroups or not dragged then return end
     if Call(self.host.locked) then return end
     local growth = GrowthDirection(self)
     if growth then AnchorEdge(self.main, growth)
@@ -4617,6 +4654,9 @@ end
 -- be recovered. In combat only the saved position is cleared: re-anchoring the
 -- frame is blocked, because it parents secure buttons. It moves when combat
 -- ends. Returns whether it moved now.
+--
+-- During a preview the preview moves, and the live window is left without a
+-- place, so it opens at the default spot at its own size (#154).
 function Methods:ResetPosition()
     Call(self.host.setPos, nil)
     self.moved = false
@@ -4625,7 +4665,9 @@ function Methods:ResetPosition()
         return false
     end
     self.resetPending = false
-    if self.main then
+    if self.previewGroups then self.livePlace = {} end
+    -- A window with no place yet takes the default when it's next laid out.
+    if self.main and self.main:GetPoint() then
         self.main:ClearAllPoints()
         self.main:SetPoint(DEFAULT_POS.point, UIParent, DEFAULT_POS.relPoint, DEFAULT_POS.x, DEFAULT_POS.y)
         local growth = GrowthDirection(self)
@@ -4674,7 +4716,9 @@ function Methods:SetPreview(groupCount)
             end
         end
     end
+    if groupCount and not self.previewGroups then KeepLivePlace(self) end
     self.previewGroups = groupCount
+    if not groupCount then RestoreLivePlace(self) end
     ApplyStrata(self)
     if self.pop then self.pop:Hide() end
     if self.main then
@@ -5904,7 +5948,9 @@ local function Rebuild(self)
     if main.minimizeBtn then main.minimizeBtn.label:SetText(minimized and "+" or "-") end
     main:SetSize(FRAME_W, minimized and (HDR_H + 8) or (math.abs(y) + 2))
 
-    if not self.moved and not main:IsShown() then
+    -- A window with no place takes one even while it's shown: a preview that
+    -- was the first thing drawn leaves it so (#154).
+    if not main:GetPoint() or (not self.moved and not main:IsShown()) then
         main:ClearAllPoints()
         local p, why
         if self.host.getPos then p, why = self.host.getPos() end

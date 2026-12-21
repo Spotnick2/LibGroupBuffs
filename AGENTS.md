@@ -191,6 +191,16 @@ and the like name those sections.
     to protect (`SetPreview` disarms every button), and both writes run only out of
     combat (`SetPreview` refuses in combat, rebuilds wait for its end). Where the
     preview sits is still the window's saved position.
+    **A preview never moves the live window (r50, #154):** both draw in one frame, and
+    `AnchorEdge` converts an anchor by the size the frame has, so a preview's height used
+    to put the live window hundreds of units off, in the saved position too. `SetPreview(n)`
+    puts the live anchor, size and minimized layout aside (`ui.livePlace`), and
+    `SetPreview(nil)` puts them back at once, before the host's `Close` or `ResetPosition`.
+    `SavePosition` does nothing meanwhile. A window not yet placed, or reset during the
+    preview, goes back to having no anchor, and the next rebuild places it at its own size.
+    A `growDirection` changed during a preview converts in that rebuild too.
+    The drag handle reports a stop even when `DragStart` refused the start, so `DragStop`
+    saves only after a drag that ran (`ui.dragging`), and never a window with no anchor.
     Companion hosts must honor `IsMinimized()` in `onLayout` before opting in; existing
     visibility/tick contracts remain unchanged. Header position is normalized to a top
     anchor on layout transitions and minimized drag saves, so resizing preserves it.
