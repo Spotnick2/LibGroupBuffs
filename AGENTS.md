@@ -553,9 +553,31 @@ and the like name those sections.
     `cache` records keep their shape). `dur` is the learned duration of the spell cast, else the
     form's seed (`grpDuration` for the group form). While reads are BLOCKED and it runs,
     `BuffRem` answers **UNKNOWN with basis "cast"** for a `missing` record, a HAS whose clock ran
-    out, or no record: "?", **never HAS**, since a member out of reach got nothing. A remembered
-    HAS with time left is unchanged. Any live read drops the entry; `PruneCache` prunes it.
+    out, or no record: **never HAS**, since a member out of reach got nothing. A remembered
+    HAS that would outlast the cast is unchanged; a shorter one gives way to the cast (r51: a single
+    click aims at the lowest HAS, so it kept going back to the member just rebuffed). Any live read
+    drops the entry.
     `MemberState` keeps "cast" when the cover is unknown. Pickers and `GroupNeeders` are unchanged.
+  - **The estimated timer** (r51, #155; the owner's choice over r47's "?"). Reads can stay refused
+    **out of combat** for the rest of a dungeon: Mor Grayhoof (Lower Blackrock Spire, encounter 3761)
+    sends `ENCOUNTER_START` and never `ENCOUNTER_END`, and the Encounter restriction then stays on
+    until the group leaves (GlassPearls' LootBossProbe). No aura API answers in that state.
+    - `BuffRem`'s `rem` is the time left from the cast. **UNKNOWN with `rem > 0` is the estimate**:
+      no new state, so what counts as missing, `GroupNeeders`, `allHave` and `nUnknown` are unchanged.
+      `PickTarget`'s top-up ranks it by its time among the HAS. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
+      aura said. The row shows the lower of the two, an estimate in `STATE_COLOUR.ESTIMATED`.
+    - It can be wrong, so it's never drawn as a live time: in the reported run an enemy dispelled two
+      of five members within three minutes.
+    - **Who gets none:** a member offline, not visible (`UnitIsVisible` false; true proves nothing) or
+      dead when the Prayer lands. A death ends the entry and a remembered buff alike (`ForgetDead`:
+      they come off as the member dies, measured), leaving a remembered absence, but only a death the
+      library sees. Range isn't asked (#138).
+    - At its end the member reads as before the cast, and one never read becomes "expired" (`FinishCast`,
+      also from `PruneCache`: an hour-long entry would otherwise be pruned before anyone read it).
+      With the cover unreadable the state stays UNKNOWN and "expired" is the reason shown
+      (`GroupStat`'s `nRanOut`).
+    - The tooltips say "Estimated from your <spell>; auras can't be read now.", the row "N estimated
+      from your cast". The combat needs list counts them on that line and not among those who need it.
   - **A remembered MISS is drawn apart**, in and out of combat. `GroupStat.nMissLive` counts misses
     read this pass (offline included). A row whose misses are all remembered or expired draws its
     count and "MISS" in `STATE_COLOUR.REMEMBERED`; one live miss and it is drawn as before. Out of
@@ -566,7 +588,7 @@ and the like name those sections.
     a tooltip it owns. A popover MISS that isn't live is muted, and its tooltip (`PopRowTipKey`
     `remembered:` / `expired:` / `cast:<spell>`) says which. Either credit path needs a readable,
     nonempty cast GUID (Codex on PR #134). The combat needs list's marker follows each
-    member's basis: "was missing", "ran out", "cast", or "MISS" for a live read.
+    member's basis: "was missing", "ran out", or "MISS" for a live read.
   - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
     live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw
     instead. The original report's "still MISS after the fight" (Shadow Protection, BRS) didn't

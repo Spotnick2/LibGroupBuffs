@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 50
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 51
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -1641,11 +1641,13 @@ local function PruneTable(cache, cutoff)
     end
 end
 
+local FinishCasts   -- below, with the player's own casts (r51, #155)
+
 function Methods:PruneCache()
     local cutoff = GetTime() - 3600
     PruneTable(self.cache, cutoff)
     if self.coverCache then PruneTable(self.coverCache, cutoff) end
-    if self.castSeen then PruneTable(self.castSeen, cutoff) end
+    FinishCasts(self)
     -- Refusals of members who left, and past their deadline (#97).
     self:PruneRefusals()
 end
@@ -1710,11 +1712,18 @@ end
 -- (#130, run #824, build 71542).
 --
 -- That is evidence of a cast, not of an aura: a member out of reach got
--- nothing. So it never makes anybody HAS. While the reads are closed it turns
--- a remembered absence (or a buff whose clock ran out, or nothing seen at
--- all) into UNKNOWN with basis "cast": "?", not MISS. A remembered buff with
--- time left is left as it is. Any live read of the member drops it, and so
--- does the end of the time the cast would have lasted.
+-- nothing, and a dispel ends it unseen. So it never makes anybody HAS. While
+-- the reads are closed it turns a remembered absence (or a buff whose clock
+-- ran out, or nothing seen at all) into UNKNOWN with basis "cast", not MISS.
+-- A remembered buff that lasts longer is left as it is; one that ends sooner
+-- was renewed (r51). Any live read of the member drops it, and so does their
+-- death, which ends a remembered buff too (ForgetDead).
+--
+-- Its remaining time is an ESTIMATE, counted from the cast (r51, #155), and
+-- UNKNOWN with time left is what says so. The reads can stay closed out of
+-- combat for the rest of a dungeon: Mor Grayhoof (Lower Blackrock Spire)
+-- sends ENCOUNTER_START and never ENCOUNTER_END, and the "?" r47 drew stayed
+-- for the whole run. The owner chose a muted timer over it.
 --
 -- castSeen[guid][def.id] = { stamp, dur, spell }, apart from `cache`, whose
 -- record shapes are unchanged. Made on first use, so an engine an older copy
@@ -1727,6 +1736,47 @@ end
 --     UNIT_SPELLCAST_SENT named, joined to its SUCCEEDED by cast GUID
 --     (castJoins, below).
 
+-- A cast entry past its own end. A member never read ran out of it, as a
+-- remembered buff does, rather than going back to never seen (r51, #155).
+local function FinishCast(self, key, defId, e)
+    local cached = self.cache[key]
+    if not (cached and cached[defId]) then
+        CacheFor(self, key)[defId] = { exp = e.stamp + e.dur, dur = e.dur, spell = e.spell, stamp = GetTime() }
+    end
+    local recs = self.castSeen[key]
+    recs[defId] = nil
+    if next(recs) == nil then self.castSeen[key] = nil end
+end
+
+-- Every finished entry, from PruneCache: each ends by its own deadline, and
+-- one pruned by age alone would be lost before anybody read it.
+FinishCasts = function(self)
+    if not self.castSeen then return end
+    local now, done = GetTime(), {}
+    for key, recs in pairs(self.castSeen) do
+        for defId, e in pairs(recs) do
+            if now >= e.stamp + e.dur then done[#done + 1] = { key, defId, e } end
+        end
+    end
+    for _, d in ipairs(done) do FinishCast(self, d[1], d[2], d[3]) end
+end
+
+-- One yes/no about a unit, nil when the client won't say or has no such call.
+-- Each in its own pcall: a secret answer throws on the test, and must not
+-- cost the other members their credit.
+local function Ask(fn, unit)
+    if type(fn) ~= "function" then return nil end
+    local ok, yes = pcall(function() if fn(unit) then return true end return false end)
+    if ok then return yes end
+    return nil
+end
+
+-- Dead, not feigning. The buffs come off as a member dies (measured, #155: a
+-- Prayer of Spirit went within 0.03 s of each death).
+local function IsDead(unit)
+    return Ask(UnitIsDeadOrGhost, unit) == true and Ask(rawget(_G, "UnitIsFeignDeath"), unit) ~= true
+end
+
 -- The running cast entry for this member and def, or nil. A finished one is
 -- dropped.
 local function CastOf(self, unit, def)
@@ -1737,8 +1787,7 @@ local function CastOf(self, unit, def)
     local e = recs and recs[def.id]
     if not e then return nil end
     if GetTime() >= e.stamp + e.dur then
-        recs[def.id] = nil
-        if next(recs) == nil then seen[key] = nil end
+        FinishCast(self, key, def.id, e)
         return nil
     end
     return e
@@ -1753,6 +1802,21 @@ local function DropCast(self, unit, def)
     if not recs then return end
     recs[def.id] = nil
     if next(recs) == nil then seen[key] = nil end
+end
+
+-- A member seen dead has lost the buff: what was known of it, cast or read,
+-- becomes a remembered absence. Dropping the cast alone brought back the
+-- timer from before it, and a click that respects durations passed them over
+-- after the rez (Codex P2 on #160). Nothing known stays nothing known.
+local function ForgetDead(self, unit, def)
+    local key = GuidOf(unit)
+    if not key then return end
+    local cached = self.cache[key] and self.cache[key][def.id]
+    local cast = self.castSeen and self.castSeen[key] and self.castSeen[key][def.id]
+    if not cast and (not cached or cached.missing) then return end
+    if not IsDead(unit) then return end
+    DropCast(self, unit, def)
+    CacheFor(self, key)[def.id] = { missing = true, stamp = GetTime() }
 end
 
 -- How long a cast of `spell` would last: what was learned for it, else the
@@ -1784,7 +1848,8 @@ end
 -- seen (a buff still counting down, or a confirmed absence), "expired" is a
 -- remembered buff whose own clock has run out since. nil with UNKNOWN means
 -- nothing was ever seen. "cast" with UNKNOWN (r47, #130): the player's own
--- cast reached them since, and nothing could be read after it.
+-- cast went out to them since, and nothing could be read after it. Its
+-- remaining time is an estimate from that cast (r51, #155), never a HAS.
 function Methods:BuffRem(unit, def)
     if not unit or not UnitExists(unit) then return 0, 0, ST_MISSING, nil, "live" end
     local API = lib.API
@@ -1822,14 +1887,17 @@ function Methods:BuffRem(unit, def)
 
     -- BLOCKED: fall back to what this character was last seen with, and to
     -- the player's own cast since (r47, #130), which never makes them HAS.
-    local cached = key and self.cache[key] and self.cache[key][def.id]
+    -- The cast first: one that just ended writes the record read next.
+    ForgetDead(self, unit, def)
     local cast = CastOf(self, unit, def)
+    local castRem = cast and (cast.stamp + cast.dur - GetTime())
+    local cached = key and self.cache[key] and self.cache[key][def.id]
     if not cached then
-        if cast then return 0, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
+        if cast then return castRem, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
         return 0, 0, ST_UNKNOWN
     end
     if cached.missing then
-        if cast then return 0, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
+        if cast then return castRem, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
         return 0, 0, ST_MISSING, nil, "remembered"
     end
     local r
@@ -1838,10 +1906,12 @@ function Methods:BuffRem(unit, def)
     else
         r = math.max(0, cached.exp - GetTime())
     end
+    -- Renewed by the player's own cast since, as far as anyone can tell (any
+    -- live read would have dropped the cast): the old time would have a single
+    -- click aim at the member just rebuffed until it ran out (PR #160). A
+    -- cast that ends sooner changes nothing.
+    if cast and castRem > r then return castRem, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
     if r > 0 then return r, cached.dur, ST_HAS, cached.spell, "remembered" end
-    -- Renewed by the player's own cast before it ran out, as far as anyone
-    -- can tell.
-    if cast then return 0, cast.dur, ST_UNKNOWN, cast.spell, "cast" end
     -- Its own clock ran out during the fight, which is arithmetic rather than
     -- a read: that much can still be known.
     return 0, cached.dur, ST_MISSING, cached.spell, "expired"
@@ -1954,8 +2024,11 @@ local function MemberState(self, unit, def)
     local rem, dur, state, spell, basis = self:BuffRem(unit, def)
     local cover, coverRem = self:CoverOf(unit, def)
     if cover == nil and state ~= ST_HAS then
-        -- Never looked at for a covering aura. A cast since (r47) still says so.
-        return 0, dur, ST_UNKNOWN, spell, (basis == "cast") and "cast" or nil, nil, nil
+        -- Never looked at for a covering aura. A cast since (r47) still says
+        -- so, with its estimate (r51), and so does a time that ran out: the
+        -- reason is for display, the state stays UNKNOWN (Codex P3 on #160).
+        if basis ~= "cast" and basis ~= "expired" then basis = nil end
+        return basis == "cast" and rem or 0, dur, ST_UNKNOWN, spell, basis, nil, nil
     end
     return rem, dur, state, spell, basis, cover or nil, coverRem
 end
@@ -2256,13 +2329,23 @@ local function JoinDefs(self, spellID)
 end
 
 -- Every current roster member of a raid-wide def, credited by GUID: one cast
--- covers the raid. A member with no readable GUID is skipped.
+-- covers the raid. A member with no readable GUID is skipped, and so is one
+-- it can't have reached (r51, #155: they would show a time): offline, too far
+-- to be visible, or dead, whose earlier credit goes too. Range can't say: the
+-- group form has none, and it lands past the single form's (#138).
 local function CreditRoster(self, def, spell, now)
     local groups, ord = self:GatherGroups()
     local any = false
     for _, gNum in ipairs(ord) do
         for _, m in ipairs(self:MembersFor(def, groups[gNum]) or {}) do
-            if Credit(self, GuidOf(m.unit), def, spell, now) then any = true end
+            if IsDead(m.unit) then
+                ForgetDead(self, m.unit, def)
+            elseif Ask(UnitIsConnected, m.unit) ~= false
+                and Ask(rawget(_G, "UnitIsVisible"), m.unit) ~= false
+                and Credit(self, GuidOf(m.unit), def, spell, now)
+            then
+                any = true
+            end
         end
     end
     return any
@@ -2433,7 +2516,7 @@ end
 --   anyValid = false (single target): range-checked against the single form.
 -- A member whose auras cannot be read is never picked as "missing" - under
 -- combat secrecy that would aim at the first name in the list - but can still
--- be the last-resort fallback.
+-- be the last-resort fallback. One with an estimated time (r51) is ranked by it.
 local function PickCandidate(self, members, def, anyValid, requireInRange, st, useRefusals)
     -- Range-check the spell this click will actually cast. Group spells can
     -- reach further than the single forms, so a member out of the single
@@ -2469,7 +2552,9 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
             if not cover and not (single and refused) then
                 firstValid = firstValid or m.unit
                 if state == ST_MISSING then return m.unit end
-                if state == ST_HAS and rem < bestRem then
+                -- An estimate ranks by its time too (r51): the top-up goes to
+                -- whoever runs out first.
+                if (state == ST_HAS or rem > 0) and rem < bestRem then
                     bestRem = rem
                     bestUnit = m.unit
                 end
@@ -2848,11 +2933,17 @@ end
 -- deliberately NOT counted as missing. nCovered (r38) counts members a
 -- stronger aura covers (CoverOf): neither missing nor in minR, since nobody
 -- can cast the buff on them; byUnit names the aura in `covered`.
+--
+-- nEst and estR (r51, #155): the unknown members whose time is estimated from
+-- the player's own cast, and the lowest of those times. Counted in nUnknown
+-- too, and never in minR, which stays what an aura said. nRanOut: the unknown
+-- members whose time ran out, their cover not known.
 function Methods:GroupStat(members, def)
     local minR, minDur, miss, unknown, covered, refusedN = PERMANENT, 0, {}, 0, 0, 0
     -- Misses read this pass, offline members included (r47, #130): the rest
     -- are remembered or ran out, and are drawn as such.
     local missLive = 0
+    local nEst, estR, nRanOut = 0, 0, 0
     local byUnit = {}
     for _, m in ipairs(members) do
         if not UnitIsConnected(m.unit) then
@@ -2871,6 +2962,12 @@ function Methods:GroupStat(members, def)
                 covered = covered + 1
             elseif state == ST_UNKNOWN then
                 unknown = unknown + 1
+                if basis == "cast" and r > 0 then
+                    nEst = nEst + 1
+                    if estR <= 0 or r < estR then estR = r end
+                elseif basis == "expired" then
+                    nRanOut = nRanOut + 1
+                end
             elseif r <= 0 then
                 miss[#miss + 1] = m
                 if basis == "live" then missLive = missLive + 1 end
@@ -2888,6 +2985,9 @@ function Methods:GroupStat(members, def)
         nMiss    = #miss,
         nMissLive = missLive,
         nUnknown = unknown,
+        nEst     = nEst,
+        estR     = estR,
+        nRanOut  = nRanOut,
         nCovered = covered,
         nRefused = refusedN,
         nTotal   = #members,
@@ -3237,6 +3337,9 @@ for key, colour in pairs({
     -- r47 (#130): a MISS that is not this moment's read - remembered from
     -- before the reads closed, or a clock that ran out since.
     REMEMBERED = { 0.78, 0.52, 0.52 },
+    -- r51 (#155): a time counted from the player's own cast, not read. As
+    -- muted as the "?" it replaces, so it can't pass for a live timer.
+    ESTIMATED = { 0.65, 0.65, 0.65 },
 }) do
     local t = UI.STATE_COLOUR[key] or {}
     UI.STATE_COLOUR[key] = t
@@ -4017,7 +4120,9 @@ function Methods:ApplyRowVisuals(r, st)
     -- higher than the flat version used: the bar sits on glass rather than on
     -- an opaque dialog background, and a faint fill over a translucent panel
     -- reads as neither colour.
-    if st.nUnknown == st.nTotal then
+    -- Grey too when nobody is missing it but some of it is estimated (r51).
+    local nEst = st.nEst or 0
+    if st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
         SetFill(r, ROW_H, 0.30, 0.30, 0.30, 0.75)
     elseif st.allHave then
         SetFill(r, ROW_H, 0.10, 0.65, 0.20, 0.80)
@@ -4044,7 +4149,14 @@ function Methods:ApplyRowVisuals(r, st)
         r.missCount:Show()
     end
 
-    if st.nUnknown == st.nTotal then
+    -- The lowest time in the row, and whether it's an estimate (r51, #155). A
+    -- preview's sample has none.
+    local estimated = nEst > 0 and (st.minR <= 0 or st.estR < st.minR)
+    if estimated then
+        r.timer:SetText(UI.FmtTime(st.estR))
+        r.timer:SetTextColor(unpack(COLOUR.ESTIMATED))
+        r.timer:Show()
+    elseif st.nUnknown == st.nTotal then
         r.missAll:SetText("?")
         r.missAll:SetTextColor(unpack(COLOUR.UNKNOWN))
         r.missAll:Show()
@@ -4073,7 +4185,9 @@ local function PopRowTipKey(pr)
         return "cover:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. pr._cover
     end
     if pr._refused and pr._def then
+        -- With what the "?", MISS or time beside it rests on (r51).
         return "refused:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._refused.retryAt)
+            .. ":" .. tostring(pr._lastKnown) .. ":" .. tostring(pr._castSpell)
     end
     -- An answer that is not this moment's read (r47, #130).
     -- The spell cast is in the key: a single form after the Prayer renames it
@@ -4104,7 +4218,7 @@ function Methods:ApplyPopRowVisuals(pr)
     local lastKnown
     if not has and not cover and UnitIsConnected(unit) then
         if state == S.UNKNOWN then
-            if basis == "cast" then lastKnown = "cast" end
+            if basis == "cast" or basis == "expired" then lastKnown = basis end
         elseif basis == "remembered" or basis == "expired" then
             lastKnown = basis
         end
@@ -4170,6 +4284,9 @@ function Methods:ApplyPopRowVisuals(pr)
     elseif cover then
         pr.timeTxt:SetText(UI.FmtTime(coverRem or 0))
         pr.timeTxt:SetTextColor(unpack(COLOUR.COVERED))
+    elseif lastKnown == "cast" then
+        pr.timeTxt:SetText(UI.FmtTime(rem))
+        pr.timeTxt:SetTextColor(unpack(COLOUR.ESTIMATED))
     elseif state == S.UNKNOWN then
         pr.timeTxt:SetText("?")
         pr.timeTxt:SetTextColor(unpack(COLOUR.UNKNOWN))
@@ -4210,12 +4327,19 @@ end
 local function RaidListOf(r) return r._raidList or r._castMembers end
 
 -- A row's misses out of combat, split (r47, #130): read now (offline
--- included), and not read now - remembered, or a clock that ran out. Both 0
--- in combat, where the needs list says it per member.
+-- included), and not read now - remembered, or a clock that ran out. Then how
+-- many times are estimated (r51, #155), and how many ran out on a member whose
+-- cover isn't known. All 0 in combat, where the needs list says it per member.
 local function MissSplit(self, row)
-    if InCombatLockdown() or not row._members or not row._def then return 0, 0 end
+    if InCombatLockdown() or not row._members or not row._def then return 0, 0, 0, 0 end
     local st = self.engine:GroupStat(row._members, row._def)
-    return st.nMissLive, st.nMiss - st.nMissLive
+    return st.nMissLive, st.nMiss - st.nMissLive, st.nEst, st.nRanOut
+end
+
+-- Whether a row out of combat rests on anything but this moment's reads.
+local function NotReadNow(self, row)
+    local _, last, est, ranOut = MissSplit(self, row)
+    return last > 0 or est > 0 or ranOut > 0
 end
 
 -- One aura pass for the whole refresh. Every row here is asking about the
@@ -4251,7 +4375,7 @@ local function RefreshTimersBody(self)
     if hr and hr._active and lib.API.IsMouseOver(hr)
         and (InCombatLockdown() or (hr._castMembers and self:RespectsDuration())
              or (RaidListOf(hr) and (self:GroupMin() or 0) > 0)
-             or hr._lastKnownHint or select(2, MissSplit(self, hr)) > 0)
+             or hr._lastKnownHint or NotReadNow(self, hr))
     then
         self:ShowClickHint(hr)
     end
@@ -4887,6 +5011,21 @@ function Methods:PopRowPostClick(pr)
     self:ScheduleRefresh()
 end
 
+-- What a member's MISS, "?" or time rests on, when it is not a read (#130):
+-- one line, the same with a refusal beside it or not (Codex P3 on #160).
+-- Fixed wording: the tooltip is drawn once while the pointer rests.
+local function AddReason(pr)
+    if pr._lastKnown == "cast" then
+        GameTooltip:AddLine("Estimated from your " .. (pr._castSpell or "cast") .. "; auras can't be read now.",
+            unpack(COLOUR.ESTIMATED))
+    elseif pr._lastKnown == "expired" then
+        GameTooltip:AddLine("Its time ran out; not read since.", unpack(COLOUR.REMEMBERED))
+    elseif pr._lastKnown then
+        GameTooltip:AddLine("Missing at the last look; auras can't be read now.",
+            unpack(COLOUR.REMEMBERED))
+    end
+end
+
 function Methods:PopRowEnter(pr)
     pr._tipKey = PopRowTipKey(pr)
     if pr._unit and not UnitIsConnected(pr._unit) then
@@ -4914,21 +5053,12 @@ function Methods:PopRowEnter(pr)
         GameTooltip:AddLine((def.sngl or "This buff") .. " was refused on them:", unpack(COLOUR.COVERED))
         GameTooltip:AddLine("a more powerful spell is already active.", unpack(COLOUR.COVERED))
         GameTooltip:AddLine("The window's clicks skip them for up to 30 seconds.", 0.7, 0.7, 0.7)
+        AddReason(pr)
         GameTooltip:Show()
     elseif pr._unit and pr._lastKnown and pr._def then
-        -- What the row's MISS or "?" rests on, when it is not a read (#130).
-        -- Fixed wording: the tooltip is drawn once while the pointer rests.
         OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
         GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 1, 1, 1)
-        if pr._lastKnown == "cast" then
-            GameTooltip:AddLine((pr._castSpell or "Your spell") .. " cast; aura not seen since.",
-                unpack(COLOUR.UNKNOWN))
-        elseif pr._lastKnown == "expired" then
-            GameTooltip:AddLine("Its time ran out; not read since.", unpack(COLOUR.REMEMBERED))
-        else
-            GameTooltip:AddLine("Missing at the last look; auras can't be read now.",
-                unpack(COLOUR.REMEMBERED))
-        end
+        AddReason(pr)
         GameTooltip:Show()
     end
 end
@@ -5124,9 +5254,10 @@ function Methods:ShowClickHint(row)
     local wantHints = not show or show() and true or false
     -- Out of combat, the misses that are not this moment's read (r47, #130),
     -- for the same reason: not a hint, so the setting does not hide them.
-    local missLive, missLast = MissSplit(self, row)
-    row._lastKnownHint = missLast > 0
-    local wantNeeds = InCombatLockdown() or missLast > 0
+    -- And the times estimated from the player's own cast (r51, #155).
+    local missLive, missLast, nEst, nRanOut = MissSplit(self, row)
+    row._lastKnownHint = missLast > 0 or nEst > 0 or nRanOut > 0
+    local wantNeeds = InCombatLockdown() or row._lastKnownHint
     if not wantHints and not wantNeeds then
         -- Nothing left to say: a tooltip this row drew earlier goes (Codex P2
         -- on #134), not one another frame owns.
@@ -5198,6 +5329,14 @@ function Methods:ShowClickHint(row)
                 unpack(COLOUR.REMEMBERED))
         end
     end
+    if missLast == 0 and (nEst > 0 or nRanOut > 0) then GameTooltip:AddLine(" ") end
+    if nEst > 0 then
+        GameTooltip:AddLine(nEst .. " estimated from your cast: auras can't be read now.",
+            unpack(COLOUR.ESTIMATED))
+    end
+    if nRanOut > 0 then
+        GameTooltip:AddLine(nRanOut .. " ran out; not read since.", unpack(COLOUR.REMEMBERED))
+    end
     self:AddNeedsList(row, def)
     GameTooltip:Show()
 end
@@ -5219,6 +5358,9 @@ end
 --   ran out      its own clock expired DURING the fight - arithmetic, not a read
 --   offline      nothing to do with auras, and no way to tell when it happened
 --   ?            never seen: joined mid-fight, or out of range at the pull
+--
+-- A member the player's own cast went out to since (r47) doesn't need it as
+-- far as anyone can tell: counted on a line of their own (r51, #155).
 function Methods:AddNeedsList(row, def)
     if not InCombatLockdown() or not row._members then return end
     local S = lib.Engine.STATES
@@ -5226,7 +5368,7 @@ function Methods:AddNeedsList(row, def)
     -- Not "are we in combat": if a future build stops hiding party auras, the
     -- reads work and the list is current again.
     local lastKnown = lib.API.AurasAreSecret()
-    local needs, covered = {}, {}
+    local needs, covered, nEst = {}, {}, 0
     for _, m in ipairs(row._members) do
         local known = st.byUnit[m.unit]
         if not UnitIsConnected(m.unit) then
@@ -5234,9 +5376,11 @@ function Methods:AddNeedsList(row, def)
         elseif known and known.covered then
             -- Does not need it and cannot be given it (#95): listed apart.
             covered[#covered + 1] = { m.name, known.covered, COLOUR.COVERED }
-        elseif known and known.state == S.UNKNOWN then
-            -- Never seen, so not claimed as missing; or cast on since (r47).
-            needs[#needs + 1] = { m.name, (known.basis == "cast") and "cast" or "?", COLOUR.UNKNOWN }
+        elseif known and known.state == S.UNKNOWN and known.basis == "cast" then
+            nEst = nEst + 1
+        elseif known and known.state == S.UNKNOWN and known.basis ~= "expired" then
+            -- Never seen, so not claimed as missing.
+            needs[#needs + 1] = { m.name, "?", COLOUR.UNKNOWN }
         elseif not known or (known.rem or 0) <= 0 then
             -- Each member's own basis, not the global flag (r47, Codex F7 on
             -- #130): a live read says MISS whatever the flag, and a refused
@@ -5252,7 +5396,8 @@ function Methods:AddNeedsList(row, def)
     end
     GameTooltip:AddLine(" ")
     if #needs == 0 then
-        if lastKnown then
+        if nEst > 0 then   -- the line below stands alone: nobody is known to have it
+        elseif lastKnown then
             -- Covers the same ground as the heading: nobody was missing it at
             -- the last look, and nothing has run out or gone offline since.
             GameTooltip:AddLine("Nobody needs it, from what can still be seen.",
@@ -5271,6 +5416,9 @@ function Methods:AddNeedsList(row, def)
         for _, line in ipairs(needs) do
             GameTooltip:AddDoubleLine(line[1], line[2], 1, 1, 1, unpack(line[3]))
         end
+    end
+    if nEst > 0 then
+        GameTooltip:AddLine(nEst .. " estimated from your cast.", unpack(COLOUR.ESTIMATED))
     end
     -- Neither missing nor buffable (#95): the aura that blocks it, by name.
     if #covered > 0 then
