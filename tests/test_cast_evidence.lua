@@ -76,7 +76,7 @@ H.eq(ev("UNIT_SPELLCAST_SUCCEEDED", "player", g, GRP_ID), true, "its SUCCEEDED c
 for _, u in ipairs(UNITS) do
     local rem, dur, st, spell, basis = E:BuffRem(u, shadow)
     H.check(st == S.UNKNOWN and basis == "cast", u .. ": UNKNOWN \"cast\" after the Prayer, never HAS")
-    H.eq(rem, 0, u .. ": no time claimed")
+    H.eq(rem, 1200, u .. ": the time the Prayer would have left, an estimate (r51)")
     H.eq(spell, GRP, u .. ": the spell cast")
     H.eq(dur, 1200, u .. ": the Prayer's own seed, not the single's 600")
 end
@@ -85,6 +85,8 @@ for _, u in ipairs(UNITS) do members[#members + 1] = { unit = u, name = NAMES[u]
 local st = E:GroupStat(members, shadow)
 H.eq(st.nMiss, 0, "no MISS for anybody the Prayer reached")
 H.eq(st.nUnknown, 3, "they are unknown instead")
+H.check(st.nEst == 3 and st.estR == 1200, "all three estimated")
+H.check(st.minR == 0 and st.allHave == false, "and no aura's time, nor everybody buffed")
 H.eq(st.byUnit.party1.basis, "cast", "GroupStat keeps the basis")
 
 -- A second window forwarding the same event: the same answer.
@@ -387,16 +389,25 @@ H.check(same(colour(row.missAll), MISS), "and so is MISS")
 H.check(hint():find("1 missing now, 2 last known", 1, true) ~= nil, "the tooltip gives the split")
 WoW.SetUnit("party2", { name = NAMES.party2, guid = "P2", class = "MAGE" })
 
--- The Prayer, cast with the reads closed: "?" everywhere, then live again.
+-- The Prayer, cast with the reads closed: a muted estimate everywhere (r51,
+-- #155), then live again.
 ui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
 refresh()
-H.eq(row.missAll:GetText(), "?", "after the Prayer the row says ?")
+local EST = UI.STATE_COLOUR.ESTIMATED
+H.check(row.timer:IsShown() and not row.missAll:IsShown(), "after the Prayer the row shows a time")
+H.eq(row.timer:GetText(), UI.FmtTime(1200), "the Prayer's, from the cast")
+H.check(same(colour(row.timer), EST), "muted")
 H.check(not row.missCount:IsShown(), "with no count")
+tip = hint()
+H.check(tip:find("3 estimated from your cast: auras can't be read now.", 1, true) ~= nil,
+    "the row's tooltip says so: " .. tip)
+H.eq(row._lastKnownHint, true, "and the tick redraws it")
 ui:ApplyPopRowVisuals(pr)
-H.eq(pr.timeTxt:GetText(), "?", "the popover says ?")
+H.eq(pr.timeTxt:GetText(), UI.FmtTime(1200), "the popover shows it too")
+H.check(same(colour(pr.timeTxt), EST), "muted")
 WoW.clearTooltip()
 ui:PopRowEnter(pr)
-H.check(WoW.tooltipText():find(GRP .. " cast; aura not seen since.", 1, true) ~= nil,
+H.check(WoW.tooltipText():find("Estimated from your " .. GRP .. "; auras can't be read now.", 1, true) ~= nil,
     "its tooltip names the cast: " .. WoW.tooltipText())
 H.check(pr._tipKey:match("^cast:") ~= nil, "keyed as cast")
 -- The single form on the same member through a keybind: the evidence names
@@ -405,8 +416,7 @@ WoW.mouseOver[pr] = true
 ui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "K1", SNGL_ID)
 ui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "K1", SNGL_ID)
 ui:ApplyPopRowVisuals(pr)
-H.check(WoW.tooltipText():find(SNGL .. " cast; aura not seen since.", 1, true) == 1
-    or WoW.tooltipText():find(" / " .. SNGL .. " cast;", 1, true) ~= nil,
+H.check(WoW.tooltipText():find("Estimated from your " .. SNGL .. ";", 1, true) ~= nil,
     "the hovered tooltip names the single form now: " .. WoW.tooltipText())
 WoW.mouseOver[pr] = nil
 closed(false)
@@ -429,7 +439,8 @@ H.check(n1:find(NAMES.party2 .. "  was missing", 1, true) ~= nil, "a remembered 
 ui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party2, "J1", SNGL_ID)
 ui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "J1", SNGL_ID)
 local n2 = needs()
-H.check(n2:find(NAMES.party2 .. "  cast", 1, true) ~= nil, "after the player's cast: cast: " .. n2)
+H.check(n2:find(NAMES.party2, 1, true) == nil and n2:find("1 estimated from your cast.", 1, true) ~= nil,
+    "after the player's cast: no longer needs it, counted apart: " .. n2)
 H.check(n2:find(NAMES.player .. "  was missing", 1, true) ~= nil, "the others unchanged")
 -- A live MISS in combat says MISS, whatever the secrecy flag: the walk
 -- works again and sees another aura, so the absence is read.
@@ -464,6 +475,277 @@ xh.ui:ShowClickHint(xrow)
 local xtip = WoW.tooltipText()
 H.check(xtip:find("Last known: auras can't be read now.", 1, true) ~= nil
     and xtip:find("Missing at the last look", 1, true) == nil, "worded for both: " .. xtip)
+closed(false)
+
+------------------------------------------------------------
+-- The estimate (r51, #155)
+------------------------------------------------------------
+-- It counts down, and ends as a remembered buff does.
+setup()
+H.secrecy(true)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+WoW.now = 1000 + 500
+local er, _, es, _, eb = E:BuffRem("party1", shadow)
+H.check(er == 700 and es == S.UNKNOWN and eb == "cast", "500 s later: 700 left, still UNKNOWN")
+H.eq(E:PickRaidTarget(members, shadow, E:GroupStat(members, shadow), true), nil,
+    "nobody is missing, so a click that respects durations stays quiet")
+WoW.now = 1000 + 1200
+H.eq(select(2, state("party1")), "remembered", "over: the remembered miss")
+H.eq(E:PickRaidTarget(members, shadow, E:GroupStat(members, shadow), true) ~= nil, true, "which arms the click")
+
+-- A member never read runs out of it too, whoever looks first.
+local function neverRead()
+    WoW.reset()
+    H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
+    host = H.PriestEngine()
+    E = host.engine
+    E:RefreshSpells()
+    H.Party3()
+    WoW.now = 1000
+    shadow = host.def("shadow")
+    shadow.grpDuration = 3600
+    H.secrecy(true)
+    H.eq(select(3, E:BuffRem("party1", shadow)), S.UNKNOWN, "never read: unknown")
+    ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+end
+neverRead()
+WoW.now = 1000 + 3599
+H.eq((E:BuffRem("party1", shadow)), 1, "a second left")
+WoW.now = 1000 + 3600
+local fr, _, fs, fsp, fb = E:BuffRem("party1", shadow)
+H.check(fr == 0 and fs == S.MISSING and fsp == GRP and fb == "expired", "the first read at the end: ran out")
+neverRead()
+WoW.now = 1000 + 3600
+E:PruneCache()
+H.eq(select(5, E:BuffRem("party1", shadow)), "expired", "a prune at the end doesn't lose it")
+H.eq(next(E.castSeen), nil, "and every finished entry is gone")
+neverRead()
+WoW.now = 1000 + 1800
+E:PruneCache()
+H.eq((E:BuffRem("party1", shadow)), 1800, "a prune halfway leaves it")
+
+-- The lowest time in the row, in the colour of what it rests on.
+setup()
+H.secrecy(false)
+WoW.SetAura("party1", GRP, 1200, 300)
+WoW.SetAura("party2", GRP, 1200, 1100)
+E:GroupStat(members, shadow)
+H.secrecy(true)
+ev("UNIT_SPELLCAST_SENT", "player", NAMES.player, "M1", SNGL_ID)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", "M1", SNGL_ID)
+local mx = E:GroupStat(members, shadow)
+H.check(mx.minR == 300 and mx.estR == 600 and mx.nEst == 1, "a remembered 300 beside an estimated 600")
+
+-- Who the Prayer can't have reached gets no time.
+local function onlyWithout(change, undo, what, want)
+    setup()
+    H.secrecy(true)
+    change()
+    ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+    undo()
+    H.eq(select(2, state("party2")), want or "remembered", what)
+    H.eq(select(2, state("party1")), "cast", what .. ": the others are estimated")
+end
+local function party2(over)
+    local u = { name = NAMES.party2, guid = "P2", class = "MAGE" }
+    for k, v in pairs(over or {}) do u[k] = v end
+    WoW.SetUnit("party2", u)
+end
+local function global(k, v) rawset(_G, k, v) end
+onlyWithout(function() party2({ connected = false }) end, party2, "offline")
+onlyWithout(function() party2({ dead = true }) end, party2, "dead")
+onlyWithout(function() global("UnitIsVisible", function(u) return u ~= "party2" end) end,
+    function() global("UnitIsVisible", nil) end, "too far to be visible")
+onlyWithout(function() global("UnitIsVisible", function(u) if u == "party2" then error("secret", 0) end return true end) end,
+    function() global("UnitIsVisible", nil) end, "an unreadable answer costs nobody", "cast")
+onlyWithout(function() party2({ dead = true }); global("UnitIsFeignDeath", function(u) return u == "party2" end) end,
+    function() party2(); global("UnitIsFeignDeath", nil) end, "feigning", "cast")
+
+-- Death ends it, seen by a read or by the next Prayer; an offline member's
+-- earlier one stands.
+setup()
+H.secrecy(true)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+party2({ dead = true })
+state("party2")
+party2()
+H.eq(select(2, state("party2")), "remembered", "died while the window watched: no estimate after the rez")
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+party2({ dead = true })
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+party2()
+H.eq(select(2, state("party2")), "remembered", "dead at the second Prayer: neither counts")
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+WoW.now = 1000 + 400
+party2({ connected = false })
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+party2()
+H.eq((E:BuffRem("party2", shadow)), 800, "offline at the second Prayer: the first one's time")
+H.eq((E:BuffRem("party1", shadow)), 1200, "the others have the second's")
+H.secrecy(false)
+
+-- A cover never looked at keeps the estimate, in the row as in the popover.
+WoW.reset()
+H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
+WoW.DefineSpell(460940, "Might of Stormwind")
+host = H.PriestEngine()
+E = host.engine
+shadow = host.def("shadow")
+shadow.coveredBy = { 460940 }
+shadow.grpDuration = 1200
+E:RefreshSpells()
+H.Party3()
+H.secrecy(true)
+ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+H.eq(E:GroupStat({ { unit = "party1", name = NAMES.party1 } }, shadow).estR, 1200, "cover unknown: estimated")
+H.secrecy(false)
+
+-- The reported run (Lower Blackrock Spire, 2026-12-20), on the window's own
+-- clock alone: no aura event and no explicit refresh.
+WoW.reset()
+H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
+local dh = H.PriestUI()
+dh.config.visible.fort = false
+dh.config.visible.spirit = false
+dh.engine:RefreshSpells()
+H.Party3()
+WoW.now = 1000
+dh.def("shadow").grpDuration = 1200
+local dui = dh.ui
+dui:Update()
+local drow
+for _, r in ipairs(dui.rows) do if r._active and r._def.id == "shadow" then drow = r end end
+local function clock(sec)
+    for _ = 1, sec do WoW.now = WoW.now + 1; H.runScript(dui.main, "OnUpdate", 1) end
+end
+local function shows() return drow.timer:IsShown() and drow.timer:GetText() or drow.missAll:GetText() end
+closed(true)
+WoW.inCombat = true
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+clock(2)
+H.eq(shows(), UI.FmtTime(1198), "in the fight, after our Prayer")
+WoW.clearTooltip()
+dui:ShowClickHint(drow)
+local dt = WoW.tooltipText()
+H.check(dt:find("3 estimated from your cast.", 1, true) ~= nil and dt:find("has it", 1, true) == nil
+    and dt:find("Nobody needs", 1, true) == nil and dt:find("Needs it", 1, true) == nil,
+    "the needs list claims nothing more: " .. dt)
+WoW.inCombat = false
+dui:OnCombatEnd()
+WoW.flushTimers(1)
+clock(597)
+H.eq(shows(), UI.FmtTime(600), "the fight over, the encounter still on: it keeps counting")
+H.check(same(colour(drow.timer), EST), "muted")
+clock(601)
+H.eq(shows(), "MISS", "past its end: MISS")
+H.check(same(colour(drow.missAll), REM), "a remembered one")
+dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.player, "D1", SNGL_ID)
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "D1", SNGL_ID)
+WoW.SetAura("player", SNGL, 600, 600)
+clock(3)
+H.check(shows() == UI.FmtTime(597) and drow.missCount:GetText() == 2, "our single cast out of combat: our time, 2 missing")
+-- Hovered as the reads open: the estimate's line goes with it.
+dui:RowEnter(drow)
+WoW.mouseOver[drow] = true
+H.check(WoW.tooltipText():find("1 estimated from your cast", 1, true) ~= nil, "hovered: the line is up")
+closed(false)
+clock(1)
+H.eq(shows(), UI.FmtTime(596), "the reads open: the aura's own time")
+H.check(not same(colour(drow.timer), EST), "in the timer's colour")
+H.check(WoW.tooltipText():find("estimated", 1, true) == nil, "and the line is gone")
+closed(true)
+WoW.mouseOver[drow] = nil
+dui:RowLeave()
+
+-- A refused single and a Prayer that landed, on one member: the tooltip says
+-- both, and names the spell the time comes from.
+local dpr = dui.popRows[1]
+dpr._active, dpr._unit, dpr._def = true, "party1", dh.def("shadow")
+dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "D2", SNGL_ID)
+dui:RefusalEvent("UNIT_SPELLCAST_FAILED", "player", "D2", SNGL_ID)
+dui:RefusalEvent("UI_ERROR_MESSAGE", 57, BOUNCED)
+WoW.mouseOver[dpr] = true
+WoW.clearTooltip()
+dui:ApplyPopRowVisuals(dpr)
+H.check(WoW.tooltipText():find("was refused on them", 1, true) ~= nil
+    and WoW.tooltipText():find("Estimated", 1, true) == nil, "refused, with no time: " .. WoW.tooltipText())
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+dui:ApplyPopRowVisuals(dpr)
+local rt = WoW.tooltipText()
+H.check(rt:find("was refused on them", 1, true) ~= nil and rt:find("Estimated from your " .. GRP, 1, true) ~= nil,
+    "refused, and estimated from the Prayer: " .. rt)
+dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", NAMES.party1, "D3", SNGL_ID)
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "D3", SNGL_ID)
+dui:ApplyPopRowVisuals(dpr)
+H.check(WoW.tooltipText():find("Estimated from your " .. SNGL .. ";", 1, true) ~= nil,
+    "a single that lands renames it while hovered: " .. WoW.tooltipText())
+WoW.mouseOver[dpr] = nil
+closed(false)
+
+-- A row of live, remembered and estimated times shows the lowest, in the
+-- colour of what it rests on.
+local function open()
+    WoW.reset()
+    H.TeachSpells({ "SHADOW_SINGLE", "SHADOW_GROUP" })
+    dh = H.PriestUI()
+    dh.config.visible.fort = false
+    dh.config.visible.spirit = false
+    dh.engine:RefreshSpells()
+    H.Party3()
+    WoW.now = 1000
+    dh.def("shadow").grpDuration = 1200
+    dui = dh.ui
+end
+local function shadowRow()
+    for _, r in ipairs(dui.rows) do if r._active and r._def.id == "shadow" then return r end end
+end
+local function single(name)
+    local id = nextGuid()
+    dui:RefusalEvent("UNIT_SPELLCAST_SENT", "player", name, id, SNGL_ID)
+    dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", id, SNGL_ID)
+end
+open()
+WoW.SetAura("party1", GRP, 1200, 300)
+WoW.SetAura("party2", GRP, 1200, 1100)
+dui:Update()
+drow = shadowRow()
+closed(true)
+single(NAMES.player)
+dui:RefreshTimers()
+H.eq(shows(), UI.FmtTime(300), "a remembered 300 under an estimated 600: the remembered one")
+H.check(not same(colour(drow.timer), EST), "in the timer's colour")
+closed(false)
+open()
+WoW.SetAura("party1", GRP, 1200, 1000)
+WoW.SetAura("party2", GRP, 1200, 1100)
+dui:Update()
+drow = shadowRow()
+closed(true)
+single(NAMES.player)
+dui:RefreshTimers()
+H.eq(shows(), UI.FmtTime(600), "an estimated 600 under a remembered 1000: the estimate")
+H.check(same(colour(drow.timer), EST), "muted")
+closed(false)
+
+-- Two estimates: the lower. And hovered over a row nobody was ever read on,
+-- the tick brings the estimate's line.
+open()
+closed(true)
+dui:Update()
+drow = shadowRow()
+H.eq(shows(), "?", "never read, no cast: ?")
+dui:RowEnter(drow)
+WoW.mouseOver[drow] = true
+H.check(WoW.tooltipText():find("estimated", 1, true) == nil, "nothing estimated yet")
+dui:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
+dui:RefreshTimers()
+H.check(WoW.tooltipText():find("3 estimated from your cast", 1, true) ~= nil,
+    "after the Prayer the hovered tooltip says so: " .. WoW.tooltipText())
+WoW.now = WoW.now + 100
+single(NAMES.party1)
+dui:RefreshTimers()
+H.eq(shows(), UI.FmtTime(600), "a single's 600 under the Prayer's 1100")
+WoW.mouseOver[drow] = nil
 closed(false)
 
 H.done("cast evidence")
