@@ -4510,9 +4510,14 @@ end
 -- Counts and colours of the items currently laid out. Cheap; the ticker runs
 -- it every few seconds and the addon calls it on BAG_UPDATE. So it is also
 -- where a reagent running out, or bought, is noticed (r52, #159): a click out
--- of combat decides for itself, but what a fight inherits is wired by a rebuild.
+-- of combat decides for itself, but a fight inherits what is wired. So the left
+-- clicks are rewired here and now, since a fight may start before the queued
+-- rebuild (Codex P2 on #162), which does the rest.
 function Methods:RefreshFooter()
-    if self:SyncReagents() then self:ScheduleRefresh() end
+    if self:SyncReagents() then
+        if self.visible then WithAuraPass(self, self.WireLeftClicks) end
+        self:ScheduleRefresh()
+    end
     for i, btn in ipairs(self.footerBtns) do
         local item = self.footerItems[i]
         if item and btn:IsShown() then
@@ -5515,6 +5520,22 @@ function Methods:RowPreClick(r, button)
     end
 end
 
+-- The left click as a fight would inherit it, decided now.
+local function WireLeft(self, r)
+    local spell, unit = self:LeftChoice(r)
+    r:SetAttribute("spell1", unit and spell or nil)
+    r:SetAttribute("unit1",  unit or "player")
+end
+
+-- Every row's left click, and an open popover's, without a rebuild (r52).
+function Methods:WireLeftClicks()
+    if self.previewGroups or InCombatLockdown() then return end
+    for _, r in ipairs(self.rows) do
+        if r._active and r._def and r._members then WireLeft(self, r) end
+    end
+    self:SyncPopover()
+end
+
 -- Re-arm, but only where there is still somewhere to cast: restoring the spell
 -- unconditionally put it back while unit1 was the build-time "player"
 -- fallback, so the next click - the first in combat, where PreClick cannot
@@ -5525,10 +5546,8 @@ function Methods:RowPostClick(r)
     local df, ms = r._def, r._members
     if not df or not ms then return end
     local engine = self.engine
-    local pSpell, pUnit = self:LeftChoice(r)
     local sUnit = r._secondary and engine:PickTarget(ms, df, false) or nil
-    r:SetAttribute("spell1", pUnit and pSpell or nil)
-    r:SetAttribute("unit1",  pUnit or "player")
+    WireLeft(self, r)
     r:SetAttribute("spell2", sUnit and r._secondary or nil)
     r:SetAttribute("unit2",  sUnit or "player")
     self:ScheduleRefresh()

@@ -215,6 +215,51 @@ WoW.inCombat = true
 H.check(hint():find("No reagent", 1, true) == nil, "a fight that began with the single form wired: nothing fails")
 WoW.inCombat = false
 
+-- The last one spent just before the pull (Codex P2 on #162): the fight starts
+-- before the queued rebuild, and must inherit the single form all the same.
+count = 1
+open()
+WoW.flushTimers(1)
+ui:RowEnter(row())
+WoW.mouseOver[row()] = true
+H.eq(ui.popRows[1]:GetAttribute("spell1"), GRP, "one left: the popover casts the group form")
+builds = rh.layouts
+bag(0)
+WoW.inCombat = true
+H.eq(rh.layouts, builds, "no rebuild has run yet")
+for i, r in ipairs(ui.rows) do
+    if r._active then
+        H.eq(r:GetAttribute("spell1"), SNGL, "row " .. i .. ": the single form, before the timer")
+        H.eq(r:GetAttribute("unit1"), i == 1 and "raid1" or "raid6", "row " .. i .. ": aimed in its own group")
+    end
+end
+for _, pr in ipairs(ui.popRows) do
+    if pr._active then H.eq(pr:GetAttribute("spell1"), SNGL, "the open popover too") end
+end
+H.eq(ui.pop.hdrTxt:GetText(), SNGL, "and its header")
+WoW.flushTimers(1)
+H.check(rh.layouts == builds and row():GetAttribute("spell1") == SNGL, "the timer, in combat, changes nothing")
+WoW.inCombat = false
+WoW.mouseOver[row()] = nil
+ui:RowLeave()
+ui:Update()
+bag(2)
+WoW.inCombat = true
+H.eq(row():GetAttribute("spell1"), GRP, "restocked just before the pull: the group form")
+WoW.inCombat = false
+WoW.flushTimers(1)
+
+-- A closed window is left alone; opening it wires it.
+count = 1
+open()
+WoW.flushTimers(1)
+local closedRow = row()
+ui:Close()
+bag(0)
+H.eq(closedRow:GetAttribute("spell1"), GRP, "closed: nothing rewired")
+ui:Update()
+H.eq(row():GetAttribute("spell1"), SNGL, "opened: the single form")
+
 -- A preview asks nothing and rewires nothing.
 count = 5
 open()

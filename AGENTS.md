@@ -453,9 +453,11 @@ and the like name those sections.
     and `groupMin`, whose second return says the reagent is why). `nil` is unknown or a group form
     that spends none, and changes nothing. An unreadable rank must answer `nil`, never 0. An
     unlearned single keeps the group form, and the client's own error.
-    - A click out of combat decides for itself. What a fight inherits is rewired by a rebuild:
-      `RefreshFooter`, which hosts call on `BAG_UPDATE` and the ticker runs every 3 s, asks for one
-      when a def runs out or is restocked (`ui:SyncReagents`). Nothing is rewired in combat, so a
+    - A click out of combat decides for itself. What a fight inherits is rewired by `RefreshFooter`,
+      which hosts call on `BAG_UPDATE` (directly, not from a delayed callback) and the ticker runs
+      every 3 s. When a def runs out or is restocked (`ui:SyncReagents`) it rewires every row's left
+      click and an open popover at once (`ui:WireLeftClicks`), since a fight may start within the
+      0.35 s before the rebuild it also queues (Codex P2 on #162). Nothing is rewired in combat, so a
       group form wired with the last reagent fails after it's spent, and the hint says so.
 - **`def.grpDuration`** (r43, #121) — the group form's duration in seconds, only when it differs
   from the single's `duration`; a number above 0 or nil, checked at `Engine.New`. Read by
