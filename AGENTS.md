@@ -576,7 +576,9 @@ and the like name those sections.
     until the group leaves (GlassPearls' LootBossProbe). No aura API answers in that state.
     - `BuffRem`'s `rem` is the time left from the cast. **UNKNOWN with `rem > 0` is the estimate**:
       no new state, so what counts as missing, `GroupNeeders`, `allHave` and `nUnknown` are unchanged.
-      `PickTarget`'s top-up ranks it by its time among the HAS. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
+      `PickTarget`'s top-up ranks it by its time among the HAS, but a castable member with no time at
+      all (never read) goes before it (r52, #163), or every click would go back to the one just
+      buffed. A remembered HAS that is the lowest still goes first. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
       aura said. The row shows the lower of the two, an estimate in `STATE_COLOUR.ESTIMATED`.
     - It can be wrong, so it's never drawn as a live time: in the reported run an enemy dispelled two
       of five members within three minutes.

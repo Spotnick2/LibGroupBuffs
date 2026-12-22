@@ -2516,7 +2516,8 @@ end
 --   anyValid = false (single target): range-checked against the single form.
 -- A member whose auras cannot be read is never picked as "missing" - under
 -- combat secrecy that would aim at the first name in the list - but can still
--- be the last-resort fallback. One with an estimated time (r51) is ranked by it.
+-- be the last-resort fallback. One with an estimated time (r51) is ranked by
+-- it, after the members nothing is known of (r52, #163).
 local function PickCandidate(self, members, def, anyValid, requireInRange, st, useRefusals)
     -- Range-check the spell this click will actually cast. Group spells can
     -- reach further than the single forms, so a member out of the single
@@ -2532,7 +2533,9 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
     -- caller asks: PreClick's pick out of combat, never the aim wired for a
     -- click in combat.
     local single = useRefusals and spell ~= nil and spell == def.sngl
-    local firstValid, bestUnit, bestRem = nil, nil, math.huge
+    -- noTime: the first member nothing is known of, preferred over an estimate:
+    -- the player just buffed that one, and would never leave them (#163).
+    local firstValid, noTime, bestUnit, bestRem, bestEst = nil, nil, nil, math.huge, false
     for _, m in ipairs(members) do
         if self:IsValidTarget(m.unit)
             and (not requireInRange or self:Reach(m.unit, def, spell) == "IN_RANGE")
@@ -2557,10 +2560,14 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
                 if (state == ST_HAS or rem > 0) and rem < bestRem then
                     bestRem = rem
                     bestUnit = m.unit
+                    bestEst = state ~= ST_HAS
+                elseif state == ST_UNKNOWN and rem <= 0 then
+                    noTime = noTime or m.unit
                 end
             end
         end
     end
+    if bestEst and noTime then return noTime end
     return bestUnit or firstValid
 end
 
