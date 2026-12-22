@@ -522,6 +522,72 @@ H.secrecy(true)
 ev("UNIT_SPELLCAST_SUCCEEDED", "player", nextGuid(), GRP_ID)
 H.eq(select(2, state("party2")), "remembered", "a permanent one stays")
 
+-- Members never read (#163): each click goes to somebody nothing is known of
+-- before one the player just buffed.
+local function rounds(n, wait, atMost)
+    local got = {}
+    for i = 1, n do
+        local u = E:PickTarget(members, shadow, false)
+        got[i] = u
+        ev("UNIT_SPELLCAST_SENT", "player", NAMES[u], "N" .. i, SNGL_ID)
+        ev("UNIT_SPELLCAST_SUCCEEDED", "player", "N" .. i, SNGL_ID)
+        WoW.now = WoW.now + wait
+    end
+    return table.concat(got, " ")
+end
+setup()
+E.cache, E.castSeen = {}, nil
+H.secrecy(true)
+H.eq(rounds(5, 2), "player party1 party2 player party1", "nobody ever read: every member in turn")
+setup()
+H.secrecy(false)
+WoW.SetAura("player", SNGL, 600, 100)
+WoW.SetAura("party1", GRP, 1200, 900)
+E:GroupStat(members, shadow)
+E.cache.P2 = nil
+H.secrecy(true)
+H.eq(E:PickTarget(members, shadow, false), "player", "a remembered 100 still ranks before one never read")
+H.eq(rounds(3, 2), "player party2 player", "then the one never read, then the lowest time")
+setup()
+E.cache, E.castSeen = {}, nil
+H.secrecy(true)
+rounds(1, 2)
+WoW.range.player, WoW.range.party1, WoW.range.party2 = true, false, false
+H.eq(E:PickTarget(members, shadow, false), "player", "out of range, never read: the one in range")
+WoW.range.party1, WoW.range.party2 = true, true
+H.secrecy(false)
+
+-- Buffed by hand first (the popover), whoever it is: the row goes on to the
+-- others, not back to them (Priestly #177).
+local function byHand(unit)
+    setup()
+    E.cache, E.castSeen = {}, nil
+    closed(true)
+    ev("UNIT_SPELLCAST_SENT", "player", NAMES[unit], "H" .. unit, SNGL_ID)
+    ev("UNIT_SPELLCAST_SUCCEEDED", "player", "H" .. unit, SNGL_ID)
+    WoW.now = WoW.now + 2
+end
+byHand("player")
+H.eq(rounds(4, 2), "party1 party2 player party1", "after the player, by hand")
+byHand("party1")
+H.eq(rounds(4, 2), "player party2 party1 player", "after party1, by hand")
+byHand("party2")
+H.eq(rounds(4, 2), "player party1 party2 player", "after party2, by hand")
+-- One never read whom the client just refused, or who is covered, is skipped.
+byHand("party2")
+ev("UNIT_SPELLCAST_SENT", "player", NAMES.player, "HR", SNGL_ID)
+ev("UNIT_SPELLCAST_FAILED", "player", "HR", SNGL_ID)
+ev("UI_ERROR_MESSAGE", 57, BOUNCED)
+H.check(E:RefusalOf("player", shadow) ~= nil, "refused on the player")
+H.eq(E:PickTarget(members, shadow, false, nil, true), "party1", "never read and refused: the next one")
+byHand("party2")
+local cst = E:GroupStat(members, shadow)
+cst.byUnit.player.covered = { spell = "Might of Stormwind" }
+H.eq(E:PickTarget(members, shadow, false, cst), "party1", "never read and covered: the next one")
+cst.byUnit.party1.covered = cst.byUnit.player.covered
+H.eq(E:PickTarget(members, shadow, false, cst), "party2", "both covered: the estimated one")
+closed(false)
+
 -- A member never read runs out of it too, whoever looks first.
 local function neverRead()
     WoW.reset()

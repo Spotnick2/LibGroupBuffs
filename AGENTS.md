@@ -160,7 +160,7 @@ and the like name those sections.
   per buff, the per-member popover, drag handle, close button, reagent footer and ticker. Host
   seams: `owner`, `title`, `version`, `appearance()` (icon and colour overrides — Wildly's orange
   header, Magely's per-spec colours), `unknownClassIcon`, `footerItems()` (data, not frames), config
-  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`, `buffDuration` (r44), `groupMin` (r45)), position/visibility storage
+  accessors (`alpha`, `locked`, `popoverSide`, `showClickHints`, `buffDuration` (r44), `groupMin` (r45), `groupReagentCount` (r52)), position/visibility storage
   (`getPos` returning `pos, whyNil`, `setPos`, `setVisible`), `onCloseDeferred(ui, manual)`, and `onLayout` /
   `onVisibility` / `onTick` / `onAppearance` for a companion pane such as Magely's cooldowns.
   Contracts:
@@ -447,6 +447,18 @@ and the like name those sections.
       when a fight starts (Codex F7). In combat nothing is rewired: the hint's title reads the
       row's wired `spell1`, a range dot its button's, and the popover's header names both forms
       when its buttons disagree.
+  - **No reagent (r52, #159):** the UI host's optional `groupReagentCount(def)`: how many of the
+    reagent the def's group form spends are in the bags. **Exactly 0**, where the left click would
+    be the group form and the single is known: the single form (`ui:LeftForm`, after the solo rule
+    and `groupMin`, whose second return says the reagent is why). `nil` is unknown or a group form
+    that spends none, and changes nothing. An unreadable rank must answer `nil`, never 0. An
+    unlearned single keeps the group form, and the client's own error.
+    - A click out of combat decides for itself. What a fight inherits is rewired by `RefreshFooter`,
+      which hosts call on `BAG_UPDATE` (directly, not from a delayed callback) and the ticker runs
+      every 3 s. When a def runs out or is restocked (`ui:SyncReagents`) it rewires every row's left
+      click and an open popover at once (`ui:WireLeftClicks`), since a fight may start within the
+      0.35 s before the rebuild it also queues (Codex P2 on #162). Nothing is rewired in combat, so a
+      group form wired with the last reagent fails after it's spent, and the hint says so.
 - **`def.grpDuration`** (r43, #121) — the group form's duration in seconds, only when it differs
   from the single's `duration`; a number above 0 or nil, checked at `Engine.New`. Read by
   `GroupOutlasts`, which gates the upgrade above and the solo click below.
@@ -564,7 +576,9 @@ and the like name those sections.
     until the group leaves (GlassPearls' LootBossProbe). No aura API answers in that state.
     - `BuffRem`'s `rem` is the time left from the cast. **UNKNOWN with `rem > 0` is the estimate**:
       no new state, so what counts as missing, `GroupNeeders`, `allHave` and `nUnknown` are unchanged.
-      `PickTarget`'s top-up ranks it by its time among the HAS. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
+      `PickTarget`'s top-up ranks it by its time among the HAS, but a castable member with no time at
+      all (never read) goes before it (r52, #163), or every click would go back to the one just
+      buffed. A remembered HAS that is the lowest still goes first. Read the state before the time. `GroupStat` adds `nEst` and `estR` (the lowest); `minR` stays what an
       aura said. The row shows the lower of the two, an estimate in `STATE_COLOUR.ESTIMATED`.
     - It can be wrong, so it's never drawn as a live time: in the reported run an enemy dispelled two
       of five members within three minutes.
