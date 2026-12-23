@@ -213,6 +213,7 @@ alive("party2")
 ui:RefreshTimers()
 st = stat()
 H.check(st.nNeed == 2 and st.nNeedNow == 1, "one known since, one remembered")
+shows(hex(C.MISS, 1) .. " " .. hex(C.REMEMBERED, 1), WHITE, T, nil, "each counted in its own colour")
 H.check(is(pop("party1").timeTxt, C.REMEMBERED) and is(pop("party2").timeTxt, C.MISS), "each in its own colour")
 
 -- Nobody had it, and one was revived since: the row's MISS is current.
@@ -222,7 +223,7 @@ shows(3, C.REMEMBERED, "MISS", C.REMEMBERED, "nobody had it at the last look")
 dead("party2")
 ui:RefreshTimers()
 alive("party2")
-shows(3, C.MISS, "MISS", C.MISS, "one revived since")
+shows(hex(C.MISS, 1) .. " " .. hex(C.REMEMBERED, 2), WHITE, "MISS", C.MISS, "one revived since, two still remembered")
 
 -- Dead already when the reads closed.
 open({ "player", "party1" })

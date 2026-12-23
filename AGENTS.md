@@ -612,8 +612,8 @@ and the like name those sections.
       keeps `died = true` beside `missing`; a live read of the living member replaces it. `BuffRem`
       still answers "remembered", but it's drawn in the bright `MISS` colour: their buffs came off
       as they died, so it isn't an old look. A death the library never saw stays muted.
-    - The row's number is by colour: red (or muted) alive, grey dead, white offline, in that order in
-      the one `missCount` string. A second region would be missing on a row an older copy built.
+    - The row's number is by colour: red alive (`nNeedNow`), muted alive but only remembered (the
+      rest of `nNeed`), grey dead, white offline, in that order in the one `missCount` string. A second region would be missing on a row an older copy built.
       All dead: "DEAD" on a grey bar. A popover row says "DEAD", the combat list "dead"/"revived".
     - The hint names who the right click buffs, and is redrawn under a resting pointer when that
       changes (`_hintRight`). In combat the aim is still what was wired at the pull.

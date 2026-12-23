@@ -4156,7 +4156,8 @@ end
 -- ─── Visuals ────────────────────────────────────────────────────────────────
 
 -- The number beside the icon, by who it counts (r53, #166): alive without the
--- buff in red (muted when it's only remembered), dead in grey, offline in white.
+-- buff in red, alive but only remembered without it muted, dead in grey, offline
+-- in white. One revival must not brighten the remembered ones (Codex on #167).
 -- One font string with colour codes, not one each: a row an older copy built
 -- has only this one, and a region can't be added to it in combat. Returns nil
 -- when there is nobody to count.
@@ -4164,7 +4165,8 @@ local function CountParts(st)
     local need = st.nNeed or st.nMiss            -- a preview's sample has only nMiss
     local now = st.nNeedNow or need
     local parts = {}
-    if need > 0 then parts[1] = { need, now > 0 and COLOUR.MISS or COLOUR.REMEMBERED } end
+    if now > 0 then parts[1] = { now, COLOUR.MISS } end
+    if need > now then parts[#parts + 1] = { need - now, COLOUR.REMEMBERED } end
     if (st.nDead or 0) > 0 then parts[#parts + 1] = { st.nDead, COLOUR.DEAD } end
     if (st.nOffline or 0) > 0 then parts[#parts + 1] = { st.nOffline, { 1.0, 1.0, 1.0 } } end
     return parts[1] and parts or nil
