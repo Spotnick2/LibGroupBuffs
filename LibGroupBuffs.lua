@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 52
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 53
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -1807,16 +1807,30 @@ end
 -- A member seen dead has lost the buff: what was known of it, cast or read,
 -- becomes a remembered absence. Dropping the cast alone brought back the
 -- timer from before it, and a click that respects durations passed them over
--- after the rez (Codex P2 on #160). Nothing known stays nothing known.
+-- after the rez (Codex P2 on #160). Nothing known stays nothing known. `died`
+-- (r53, #166) keeps that this absence was seen on a dead member: once they are
+-- alive again they need the buff, whatever was known before.
 local function ForgetDead(self, unit, def)
     local key = GuidOf(unit)
     if not key then return end
     local cached = self.cache[key] and self.cache[key][def.id]
     local cast = self.castSeen and self.castSeen[key] and self.castSeen[key][def.id]
-    if not cast and (not cached or cached.missing) then return end
+    if not cast and (not cached or (cached.missing and cached.died)) then return end
     if not IsDead(unit) then return end
     DropCast(self, unit, def)
-    CacheFor(self, key)[def.id] = { missing = true, stamp = GetTime() }
+    CacheFor(self, key)[def.id] = { missing = true, died = true, stamp = GetTime() }
+end
+
+-- A member without the buff, as BuffRem answered (r53, #166): "dead", or
+-- "revived" when they were seen dead and nothing was read since. Else nil,
+-- offline included: the client's answer about them is an old one.
+function Methods:LifeOf(unit, def, state, basis)
+    if state == ST_HAS or not Ask(UnitIsConnected, unit) then return nil end
+    if IsDead(unit) then return "dead" end
+    if state ~= ST_MISSING or basis ~= "remembered" then return nil end
+    local key = GuidOf(unit)
+    local cached = key and self.cache[key] and self.cache[key][def.id]
+    return cached and cached.missing and cached.died and "revived" or nil
 end
 
 -- How long a cast of `spell` would last: what was learned for it, else the
@@ -1879,7 +1893,7 @@ function Methods:BuffRem(unit, def)
         -- buffer can fix them mid-fight - so it is reported as remembered,
         -- never as a live read.
         if key then
-            CacheFor(self, key)[def.id] = { missing = true, stamp = GetTime() }
+            CacheFor(self, key)[def.id] = { missing = true, died = IsDead(unit) or nil, stamp = GetTime() }
         end
         DropCast(self, unit, def)
         return 0, 0, ST_MISSING, nil, "live"
@@ -2945,17 +2959,25 @@ end
 -- the player's own cast, and the lowest of those times. Counted in nUnknown
 -- too, and never in minR, which stays what an aura said. nRanOut: the unknown
 -- members whose time ran out, their cover not known.
+--
+-- Who the misses are (r53, #166): nNeed are alive and connected, so they can be
+-- buffed; nNeedNow of them on this pass's read, or because they were revived
+-- since (LifeOf). nOffline are the offline ones. nDead counts every dead member
+-- not known to have it, one never read (nUnknown) included. byUnit says who, in
+-- `life`. nMiss still counts them all.
 function Methods:GroupStat(members, def)
     local minR, minDur, miss, unknown, covered, refusedN = PERMANENT, 0, {}, 0, 0, 0
     -- Misses read this pass, offline members included (r47, #130): the rest
     -- are remembered or ran out, and are drawn as such.
     local missLive = 0
     local nEst, estR, nRanOut = 0, 0, 0
+    local nNeed, nNeedNow, nDead, nOffline = 0, 0, 0, 0
     local byUnit = {}
     for _, m in ipairs(members) do
         if not UnitIsConnected(m.unit) then
             miss[#miss + 1] = m
             missLive = missLive + 1
+            nOffline = nOffline + 1
         else
             local r, d, state, spell, basis, cover, coverRem = MemberState(self, m.unit, def)
             -- The client's last refusal of the single form on them (r39,
@@ -2963,8 +2985,10 @@ function Methods:GroupStat(members, def)
             -- are missing it.
             local refused = self:RefusalOf(m.unit, def, state)
             if refused then refusedN = refusedN + 1 end
+            local life = not cover and self:LifeOf(m.unit, def, state, basis) or nil
+            if life == "dead" then nDead = nDead + 1 end
             byUnit[m.unit] = { rem = r, state = state, basis = basis, spell = spell,
-                               covered = cover, coverRem = coverRem, refused = refused }
+                               covered = cover, coverRem = coverRem, refused = refused, life = life }
             if cover then
                 covered = covered + 1
             elseif state == ST_UNKNOWN then
@@ -2978,6 +3002,10 @@ function Methods:GroupStat(members, def)
             elseif r <= 0 then
                 miss[#miss + 1] = m
                 if basis == "live" then missLive = missLive + 1 end
+                if life ~= "dead" then
+                    nNeed = nNeed + 1
+                    if basis == "live" or life == "revived" then nNeedNow = nNeedNow + 1 end
+                end
             elseif r < minR then
                 minR = r
                 minDur = self:DurationFor(def, d, spell)
@@ -2995,6 +3023,10 @@ function Methods:GroupStat(members, def)
         nEst     = nEst,
         estR     = estR,
         nRanOut  = nRanOut,
+        nNeed    = nNeed,
+        nNeedNow = nNeedNow,
+        nDead    = nDead,
+        nOffline = nOffline,
         nCovered = covered,
         nRefused = refusedN,
         nTotal   = #members,
@@ -3351,6 +3383,9 @@ for key, colour in pairs({
     -- r51 (#155): a time counted from the player's own cast, not read. As
     -- muted as the "?" it replaces, so it can't pass for a live timer.
     ESTIMATED = { 0.65, 0.65, 0.65 },
+    -- r53 (#166): dead, so nobody can buff them yet. Always beside a count or
+    -- the word DEAD, never a time or a "?".
+    DEAD = { 0.72, 0.72, 0.72 },
 }) do
     local t = UI.STATE_COLOUR[key] or {}
     UI.STATE_COLOUR[key] = t
@@ -4120,6 +4155,39 @@ end
 
 -- ─── Visuals ────────────────────────────────────────────────────────────────
 
+-- The number beside the icon, by who it counts (r53, #166): alive without the
+-- buff in red, alive but only remembered without it muted, dead in grey, offline
+-- in white. One revival must not brighten the remembered ones (Codex on #167).
+-- One font string with colour codes, not one each: a row an older copy built
+-- has only this one, and a region can't be added to it in combat. Returns nil
+-- when there is nobody to count.
+local function CountParts(st)
+    local need = st.nNeed or st.nMiss            -- a preview's sample has only nMiss
+    local now = st.nNeedNow or need
+    local parts = {}
+    if now > 0 then parts[1] = { now, COLOUR.MISS } end
+    if need > now then parts[#parts + 1] = { need - now, COLOUR.REMEMBERED } end
+    if (st.nDead or 0) > 0 then parts[#parts + 1] = { st.nDead, COLOUR.DEAD } end
+    if (st.nOffline or 0) > 0 then parts[#parts + 1] = { st.nOffline, { 1.0, 1.0, 1.0 } } end
+    return parts[1] and parts or nil
+end
+
+local function ShowCounts(fs, parts)
+    if #parts == 1 then
+        fs:SetText(parts[1][1])
+        fs:SetTextColor(unpack(parts[1][2]))
+    else
+        local out = {}
+        for i, p in ipairs(parts) do
+            local c = p[2]
+            out[i] = string.format("|cff%02x%02x%02x%d|r", c[1] * 255, c[2] * 255, c[3] * 255, p[1])
+        end
+        fs:SetText(table.concat(out, " "))
+        fs:SetTextColor(1.0, 1.0, 1.0)
+    end
+    fs:Show()
+end
+
 function Methods:ApplyRowVisuals(r, st)
     local dur = st.minDur or 3600
     local pct = UI.Pct(st.minR, dur)
@@ -4132,8 +4200,10 @@ function Methods:ApplyRowVisuals(r, st)
     -- an opaque dialog background, and a faint fill over a translucent panel
     -- reads as neither colour.
     -- Grey too when nobody is missing it but some of it is estimated (r51).
+    -- And when they are all dead: nobody can be buffed yet (r53, #166).
     local nEst = st.nEst or 0
-    if st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
+    local allDead = (st.nDead or 0) > 0 and st.nDead == st.nTotal
+    if allDead or st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
         SetFill(r, ROW_H, 0.30, 0.30, 0.30, 0.75)
     elseif st.allHave then
         SetFill(r, ROW_H, 0.10, 0.65, 0.20, 0.80)
@@ -4148,17 +4218,11 @@ function Methods:ApplyRowVisuals(r, st)
     r.missCount:Hide()
 
     -- Every miss remembered, none read now (r47, #130): drawn muted, so it
-    -- does not pass for a fresh read. One live miss and the row is current.
-    local lastKnown = st.nMiss > 0 and st.nMissLive == 0
-    if st.nMiss > 0 then
-        r.missCount:SetText(st.nMiss)
-        if lastKnown then
-            r.missCount:SetTextColor(unpack(COLOUR.REMEMBERED))
-        else
-            r.missCount:SetTextColor(1.0, 1.0, 1.0)
-        end
-        r.missCount:Show()
-    end
+    -- does not pass for a fresh read. One live miss and the row is current, and
+    -- so is somebody revived since (r53, #166).
+    local lastKnown = st.nMiss > 0 and st.nMissLive == 0 and (st.nNeedNow or 0) == 0
+    local parts = CountParts(st)
+    if parts then ShowCounts(r.missCount, parts) end
 
     -- The lowest time in the row, and whether it's an estimate (r51, #155). A
     -- preview's sample has none.
@@ -4167,6 +4231,10 @@ function Methods:ApplyRowVisuals(r, st)
         r.timer:SetText(UI.FmtTime(st.estR))
         r.timer:SetTextColor(unpack(COLOUR.ESTIMATED))
         r.timer:Show()
+    elseif allDead then
+        r.missAll:SetText("DEAD")
+        r.missAll:SetTextColor(unpack(COLOUR.DEAD))
+        r.missAll:Show()
     elseif st.nUnknown == st.nTotal then
         r.missAll:SetText("?")
         r.missAll:SetTextColor(unpack(COLOUR.UNKNOWN))
@@ -4192,6 +4260,7 @@ local function PopRowTipKey(pr)
     -- same unit token while the row is hovered, and the tooltip names them.
     local who = tostring(lib.API.UnitKey(unit))
     if not UnitIsConnected(unit) then return "offline:" .. who end
+    if pr._dead then return "dead:" .. who end
     if pr._cover and pr._def then
         return "cover:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. pr._cover
     end
@@ -4234,6 +4303,10 @@ function Methods:ApplyPopRowVisuals(pr)
             lastKnown = basis
         end
     end
+    -- Dead without it, or revived since: the second is no old look (r53, #166).
+    local life = not has and not cover and engine:LifeOf(unit, def, state, basis) or nil
+    if life then lastKnown = (life == "revived") and life or nil end
+    pr._dead = life == "dead"
     pr._lastKnown = lastKnown
     pr._castSpell = (lastKnown == "cast") and spell or nil
     -- The row's own tooltip, open under the cursor, says what was true when
@@ -4268,6 +4341,8 @@ function Methods:ApplyPopRowVisuals(pr)
         SetFill(pr, POP_ROW_H, 0.10, 0.65, 0.20, 0.80)   -- buffed
     elseif cover then
         SetFill(pr, POP_ROW_H, 0.15, 0.40, 0.70, 0.80)   -- covered
+    elseif life == "dead" then
+        SetFill(pr, POP_ROW_H, 0.30, 0.30, 0.30, 0.75)   -- dead: nobody can buff them yet
     elseif state == S.UNKNOWN then
         SetFill(pr, POP_ROW_H, 0.30, 0.30, 0.30, 0.65)   -- unreadable
     else
@@ -4295,6 +4370,9 @@ function Methods:ApplyPopRowVisuals(pr)
     elseif cover then
         pr.timeTxt:SetText(UI.FmtTime(coverRem or 0))
         pr.timeTxt:SetTextColor(unpack(COLOUR.COVERED))
+    elseif life == "dead" then
+        pr.timeTxt:SetText("DEAD")
+        pr.timeTxt:SetTextColor(unpack(COLOUR.DEAD))
     elseif lastKnown == "cast" then
         pr.timeTxt:SetText(UI.FmtTime(rem))
         pr.timeTxt:SetTextColor(unpack(COLOUR.ESTIMATED))
@@ -4303,7 +4381,7 @@ function Methods:ApplyPopRowVisuals(pr)
         pr.timeTxt:SetTextColor(unpack(COLOUR.UNKNOWN))
     else
         pr.timeTxt:SetText("MISS")
-        pr.timeTxt:SetTextColor(unpack(lastKnown and COLOUR.REMEMBERED or COLOUR.MISS))
+        pr.timeTxt:SetTextColor(unpack(lastKnown and life ~= "revived" and COLOUR.REMEMBERED or COLOUR.MISS))
     end
 end
 
@@ -4347,6 +4425,12 @@ local function MissSplit(self, row)
     return st.nMissLive, st.nMiss - st.nMissLive, st.nEst, st.nRanOut
 end
 
+-- Who a row's right click would buff now, out of combat: what PreClick picks.
+local function RightUnit(self, row)
+    if InCombatLockdown() or not (row._secondary and row._members and row._def) then return nil end
+    return self.engine:PickTarget(row._members, row._def, false, nil, true)
+end
+
 -- Whether a row out of combat rests on anything but this moment's reads.
 local function NotReadNow(self, row)
     local _, last, est, ranOut = MissSplit(self, row)
@@ -4386,7 +4470,10 @@ local function RefreshTimersBody(self)
     if hr and hr._active and lib.API.IsMouseOver(hr)
         and (InCombatLockdown() or (hr._castMembers and self:RespectsDuration())
              or (RaidListOf(hr) and (self:GroupMin() or 0) > 0)
-             or hr._lastKnownHint or NotReadNow(self, hr))
+             or hr._lastKnownHint or NotReadNow(self, hr)
+             -- Somebody died or came back under a resting pointer: the hint
+             -- names who the right click buffs (r53, #166).
+             or hr._hintRight ~= RightUnit(self, hr))
     then
         self:ShowClickHint(hr)
     end
@@ -5059,6 +5146,9 @@ local function AddReason(pr)
             unpack(COLOUR.ESTIMATED))
     elseif pr._lastKnown == "expired" then
         GameTooltip:AddLine("Its time ran out; not read since.", unpack(COLOUR.REMEMBERED))
+    elseif pr._lastKnown == "revived" then
+        GameTooltip:AddLine("Died and came back: needs it again.", unpack(COLOUR.MISS))
+        GameTooltip:AddLine("Auras can't be read now.", 0.7, 0.7, 0.7)
     elseif pr._lastKnown then
         GameTooltip:AddLine("Missing at the last look; auras can't be read now.",
             unpack(COLOUR.REMEMBERED))
@@ -5071,6 +5161,11 @@ function Methods:PopRowEnter(pr)
         OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
         GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 0.6, 0.6, 0.6)
         GameTooltip:AddLine("This player is offline", 1, 0.5, 0.5)
+        GameTooltip:Show()
+    elseif pr._unit and pr._dead then
+        OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
+        GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 1, 1, 1)
+        GameTooltip:AddLine("Dead: can be buffed once they're back.", unpack(COLOUR.DEAD))
         GameTooltip:Show()
     elseif pr._unit and pr._cover and pr._def then
         -- Named here because the row has room only for a time (#95).
@@ -5302,6 +5397,7 @@ function Methods:ShowClickHint(row)
     local missLive, missLast, nEst, nRanOut = MissSplit(self, row)
     row._lastKnownHint = missLast > 0 or nEst > 0 or nRanOut > 0
     local wantNeeds = InCombatLockdown() or row._lastKnownHint
+    row._hintRight = RightUnit(self, row)
     if not wantHints and not wantNeeds then
         -- Nothing left to say: a tooltip this row drew earlier goes (Codex P2
         -- on #134), not one another frame owns.
@@ -5338,7 +5434,7 @@ function Methods:ShowClickHint(row)
         if which == 1 then
             spell, unit = leftSpell, leftUnit
         else
-            unit = engine:PickTarget(row._members, def, false, nil, true)
+            unit = row._hintRight
         end
         if not unit then return nil end   -- PreClick clears the spell here too
         return spell, unit
@@ -5410,6 +5506,8 @@ end
 --   was missing  seen without it, at the last look before the reads closed
 --   ran out      its own clock expired DURING the fight - arithmetic, not a read
 --   offline      nothing to do with auras, and no way to tell when it happened
+--   dead         can't be buffed yet; their buffs came off as they died (#166)
+--   revived      seen dead during the fight and alive now, so they need it
 --   ?            never seen: joined mid-fight, or out of range at the pull
 --
 -- A member the player's own cast went out to since (r47) doesn't need it as
@@ -5429,6 +5527,10 @@ function Methods:AddNeedsList(row, def)
         elseif known and known.covered then
             -- Does not need it and cannot be given it (#95): listed apart.
             covered[#covered + 1] = { m.name, known.covered, COLOUR.COVERED }
+        elseif known and known.life == "dead" then
+            needs[#needs + 1] = { m.name, "dead", COLOUR.DEAD }
+        elseif known and known.life == "revived" then
+            needs[#needs + 1] = { m.name, "revived", COLOUR.MISS }
         elseif known and known.state == S.UNKNOWN and known.basis == "cast" then
             nEst = nEst + 1
         elseif known and known.state == S.UNKNOWN and known.basis ~= "expired" then
