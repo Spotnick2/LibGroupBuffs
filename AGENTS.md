@@ -603,6 +603,20 @@ and the like name those sections.
     `remembered:` / `expired:` / `cast:<spell>`) says which. Either credit path needs a readable,
     nonempty cast GUID (Codex on PR #134). The combat needs list's marker follows each
     member's basis: "was missing", "ran out", or "MISS" for a live read.
+  - **Dead, and revived since** (r53, #166; the owner couldn't tell who had died or needed a rebuff).
+    - `GroupStat` splits the misses: `nNeed` (alive and connected), `nNeedNow` (of those, read this
+      pass or revived), `nOffline`, and `nDead`, which counts every dead member not known to have the
+      buff, one never read included. `byUnit[unit].life` is "dead", "revived" or nil. `nMiss`,
+      `nMissLive` and `allHave` are unchanged. Feigning isn't dead (`IsDead`); covered stays covered.
+    - **"revived"** (`Engine:LifeOf`): seen dead, alive now, nothing read since. The cache record
+      keeps `died = true` beside `missing`; a live read of the living member replaces it. `BuffRem`
+      still answers "remembered", but it's drawn in the bright `MISS` colour: their buffs came off
+      as they died, so it isn't an old look. A death the library never saw stays muted.
+    - The row's number is by colour: red (or muted) alive, grey dead, white offline, in that order in
+      the one `missCount` string. A second region would be missing on a row an older copy built.
+      All dead: "DEAD" on a grey bar. A popover row says "DEAD", the combat list "dead"/"revived".
+    - The hint names who the right click buffs, and is redrawn under a resting pointer when that
+      changes (`_hintRight`). In combat the aim is still what was wired at the pull.
   - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
     live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw
     instead. The original report's "still MISS after the fight" (Shadow Protection, BRS) didn't
