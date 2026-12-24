@@ -184,6 +184,7 @@ function WoW.SetUnit(unit, info)
         class     = info.class or WoW.playerDefaults.class,
         connected = info.connected ~= false,
         dead      = info.dead or false,
+        ghost     = info.ghost or false,   -- released: UnitIsDead says no
         level     = info.level or WoW.playerDefaults.level,
         -- Declared in the 69913 dump, never measured on this client. Tests
         -- that care set it; nothing should assume the live value.
@@ -805,8 +806,61 @@ function UnitIsConnected(unit)
 end
 function UnitIsDeadOrGhost(unit)
     local u = unitInfo(unit)
-    return u ~= nil and u.dead
+    return u ~= nil and (u.dead or u.ghost or false)
 end
+function UnitIsDead(unit)
+    local u = unitInfo(unit)
+    return u ~= nil and u.dead and not u.ghost
+end
+function UnitIsGhost(unit)
+    local u = unitInfo(unit)
+    return u ~= nil and u.ghost or false
+end
+function IsModifierKeyDown() return WoW.modifier == true end
+
+------------------------------------------------------------
+-- Secure snippets and state drivers (r54, #166)
+------------------------------------------------------------
+
+-- WowTestKit #156: the macro-conditional functions a snippet may call
+-- (RestrictedEnvironment.lua, DIRECT_MACRO_CONDITIONAL_NAMES). Only the ones
+-- the window's snippets use; UnitIsFeignDeath isn't on the client's list.
+for _, name in ipairs({ "UnitExists", "UnitIsDead", "UnitIsGhost", "IsModifierKeyDown", "SecureCmdOptionParse" }) do
+    WoW.SECURE_SCOPE[name] = WoW.SECURE_SCOPE[name] or function(...) return _G[name](...) end
+end
+-- [dead] agreed with UnitIsDeadOrGhost in a raid, never with a ghost in it.
+WoW.CONDITIONS.exists = WoW.CONDITIONS.exists or function(_, unit) return UnitExists(unit) end
+WoW.CONDITIONS.dead = WoW.CONDITIONS.dead or function(_, unit) return UnitIsDeadOrGhost(unit) end
+
+-- The kit resolves a state driver but doesn't run the header's _onstate-<s>
+-- (its #77, "Not modelled"). SecureHandler_StateOnAttributeChanged does, each
+-- time the value changes: at registration, then as the drivers are polled.
+local stateSeen = setmetatable({}, { __mode = "k" })
+local function runStateSnippets()
+    for frame, drivers in pairs(WoW.stateDrivers) do
+        local seen, names = stateSeen[frame] or {}, {}
+        stateSeen[frame] = seen
+        for attribute in pairs(drivers) do names[#names + 1] = attribute end
+        table.sort(names)
+        for _, attribute in ipairs(names) do
+            local value, id = (frame._attrs or {})[attribute], attribute:match("^state%-(.+)")
+            if id and value ~= seen[attribute] then
+                seen[attribute] = value
+                local body = frame._attrs["_onstate-" .. id]
+                if body then
+                    local h = WoW.handleOf(frame)
+                    h:RunFor(h, "local stateid, newstate = ...; " .. body, id, value)
+                end
+            end
+        end
+    end
+end
+for _, name in ipairs({ "tick", "step" }) do
+    local kit = WoW[name]
+    WoW[name] = function(...) kit(...) runStateSnippets() end
+end
+local kitRegister = RegisterAttributeDriver
+function RegisterAttributeDriver(...) kitRegister(...) runStateSnippets() end
 -- UnitName's SECOND return is the realm slot, and what lands in it is the
 -- unsettled part. Measured on 70009: every unit, player included, comes back
 -- split - `"Karuzo", "Elegia"` - so the surname sits where the realm goes.

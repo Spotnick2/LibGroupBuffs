@@ -616,7 +616,31 @@ and the like name those sections.
       rest of `nNeed`), grey dead, white offline, in that order in the one `missCount` string. A second region would be missing on a row an older copy built.
       All dead: "DEAD" on a grey bar. A popover row says "DEAD", the combat list "dead"/"revived".
     - The hint names who the right click buffs, and is redrawn under a resting pointer when that
-      changes (`_hintRight`). In combat the aim is still what was wired at the pull.
+      changes (`_hintRight`). In combat the aim is what was wired at the pull, or since r54 whoever
+      came back (below).
+  - **The right click in combat goes to whoever died and came back** (r54, #166 item 5; the owner's
+    option C). Section "Revived in combat" of `LibGroupBuffs.lua`; `tests/test_revived_click.lua`.
+    - **How:** one hidden `SecureHandlerStateTemplate` header per window (`ui.revive`), made by the
+      first rebuild, with a state driver per member. Its snippets write the row's `unit-revived`, and
+      the wrapped OnClick answers the button name "revived", so the client casts `spell-revived` on it.
+      **`unit2` and `spell2` are never touched.** Addon code still writes nothing in combat.
+    - **Rules:** only the right click, unmodified, in combat, with the single form (never the group form a
+      group-only character's right click casts). A member of the row's own group; two clicks per
+      revival and row, since a click out of range or on the global cooldown casts nothing and no
+      snippet can know; fewest clicks first, then first back. Dead again: off the list. Dead already at
+      the pull and back during it counts: the aim wired then passed them over.
+    - **Both mouse edges aim, only the release counts**, and only for the revival the press was aimed at.
+    - **Units are positions.** Any change of the group's size in combat (`lgb-group`, asked by a driver
+      and again at the click) stops it until the next rebuild. A leave and a join between two polls
+      isn't seen.
+    - **Left out:** pets (unmeasured) and hunters (`UnitIsFeignDeath` isn't on the restricted list, so
+      a feign could pass for a death and a revival; whether `[dead]` holds for one is unmeasured).
+    - The combat tooltip reads `unit-revived`, so it names who the next click goes to.
+    - Snippet bodies sit in header attributes and what's installed on frames only calls them: change
+      a body, raise `REVIVE_REV`. A body can't contain `function` or a brace, comments included.
+    - **Measured** (71619, a raid): the drivers and snippets see deaths and revivals in combat.
+      **Not measured:** a snippet changing what a cast button does in combat, and a ghost. The
+      stub's snippet scope and `_onstate` runs stand in for WowTestKit #156 and its #77 gap.
   - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
     live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw
     instead. The original report's "still MISS after the fight" (Shadow Protection, BRS) didn't
