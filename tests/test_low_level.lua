@@ -425,6 +425,28 @@ H.eq(st.byUnit.party2.basis, "cast", "a 60: estimated from the cast")
 H.check(st.byUnit.party1.basis ~= "cast", "the low one: not, it may not land on them")
 WoW.secret, WoW.auraReadsThrow = false, false
 
+-- The rank that was cast decides, not the highest known: rank 1 (level 48) from
+-- the spellbook reaches a level 38, rank 2 (level 60) a level 50.
+local function credited(lvl, id, want, what, change)
+    open({ 60, lvl, 60 })
+    if change then change() end
+    WoW.secret, WoW.auraReadsThrow = true, true
+    E:RefusalEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", id)
+    local s = E:GroupStat(row()._members, fort)
+    H.eq(s.byUnit.party1.basis == "cast", want, what)
+    H.eq(s.byUnit.party2.basis, "cast", what .. ": the 60 is credited")
+    WoW.secret, WoW.auraReadsThrow = false, false
+end
+credited(45, 21562, true, "rank 1 on a level 45")
+credited(38, 21562, true, "rank 1 on a level 38, its limit")
+credited(37, 21562, false, "rank 1 on a level 37")
+credited(50, 21564, true, "rank 2 on a level 50, its limit")
+credited(49, 21564, false, "rank 2 on a level 49")
+credited(45, 21564, false, "rank 2 on a level 45")
+credited(-1, 21564, true, "a level the client won't say")
+credited(21, 21564, true, "no list: nobody is left out", function() fort.grpRanks = nil end)
+credited(21, 21562, true, "a rank the list doesn't have", function() fort.grpRanks = { { 21564, 60 } } end)
+
 ------------------------------------------------------------
 -- A refusal is of the rank they would get
 ------------------------------------------------------------
@@ -452,5 +474,33 @@ ui:RowPreClick(row(), "LeftButton")
 wired(1, GRP, "player", "clicked")
 level("party1", 40)
 H.eq(E:RefusalOf("party1", fort), nil, "they level into another rank: a fresh start")
+
+------------------------------------------------------------
+-- A cast sent under r52, refused after this copy took over
+------------------------------------------------------------
+for _, case in ipairs({ { 10938, true, "the highest rank" }, { 1245, false, "a lower one, from the spellbook" } }) do
+    LibStub = nil
+    H.loadLibGlass()
+    assert(loadfile("LibStub/LibStub.lua"))()
+    assert(loadfile("tests/fixtures/LibGroupBuffs-r52.lua"))("Test", {})
+    WoW.reset()
+    H.TeachSpells({})
+    know(SNGL)
+    know(GRP)
+    H.Party3()
+    for _, u in ipairs({ "player", "party1", "party2" }) do level(u, 60) end
+    WoW.now = 1000
+    rh = H.PriestUI()
+    E, fort = rh.engine, rh.def("fort")
+    E:RefreshSpells()
+    E:RefusalEvent("UNIT_SPELLCAST_SENT", "player", GetUnitName("party1", false), "up", case[1])
+    local pending = E.refusals and E.refusals.casts.up
+    H.check(pending and pending.ranks == nil, "r52's record, with no ranks in it")
+    H.loadLibrary()
+    H.check(E.SpellOn ~= nil, "the same engine, on this copy")
+    E:RefusalEvent("UNIT_SPELLCAST_FAILED", "player", "up", case[1])
+    E:RefusalEvent("UI_ERROR_MESSAGE", 57, SPELL_FAILED_AURA_BOUNCED)
+    H.eq(E:RefusalOf("party1", fort) ~= nil, case[2], "refused across the upgrade: " .. case[3])
+end
 
 H.done("test_low_level")

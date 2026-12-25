@@ -2371,7 +2371,9 @@ end
 -- Only a bounce of the rank the window casts on them is kept: another rank from
 -- the spellbook says nothing about it, and storing it would overwrite a live
 -- record of the rank that matters (Codex, 6045a9a). That rank was settled as
--- the cast went out (c.ranks): the unit may name somebody else by now.
+-- the cast went out (c.ranks): the unit may name somebody else by now. A copy
+-- before r54 kept no ranks, and one of its casts can be answered here after an
+-- upgrade: its own check then, the highest rank (Codex on #170).
 local function LearnRefusal(R, c)
     local changed = false
     local recs = R.byKey[c.key] or {}
@@ -2380,7 +2382,9 @@ local function LearnRefusal(R, c)
         local old = recs[d.id]
         -- A refresh never extends a record: only its own deadline ends it.
         local live = old and old.spellID == c.spellID and GetTime() < old.retryAt
-        if c.ranks[d.id] == c.spellID and not live then
+        local rank
+        if c.ranks then rank = c.ranks[d.id] else rank = CastRank(d.sngl) end
+        if rank == c.spellID and not live then
             recs[d.id] = { spellID = c.spellID, reason = REFUSAL_REASON, retryAt = GetTime() + REFUSAL_HOLD }
             changed = true
         end
@@ -2472,15 +2476,21 @@ end
 -- it can't have reached (r51, #155: they would show a time): offline, too far
 -- to be visible, or dead, whose earlier credit goes too. Range can't say: the
 -- group form has none, and it lands past the single form's (#138). Nor is one
--- too low for its rank (r54, #169): whether it lands on them is unmeasured.
-local function CreditRoster(self, def, spell, now)
+-- too low for its rank (r54, #169): whether it lands on them is unmeasured. The
+-- rank is the one that was cast, which from the spellbook can be a lower one
+-- than the window's (Codex on #170); one the host didn't list limits nobody.
+local function CreditRoster(self, def, spell, spellID, now)
     local groups, ord = self:GatherGroups()
+    local needs
+    for _, rank in ipairs(def.grpRanks or {}) do
+        if rank[1] == spellID then needs = rank[2] - RANK_REACH end
+    end
     local any = false
     for _, gNum in ipairs(ord) do
         for _, m in ipairs(self:MembersFor(def, groups[gNum]) or {}) do
             if IsDead(m.unit) then
                 ForgetDead(self, m.unit, def)
-            elseif self:SpellOn(m.unit, def, def.grp)
+            elseif (not needs or (LevelOf(m.unit) or needs) >= needs)
                 and Ask(UnitIsConnected, m.unit) ~= false
                 and Ask(rawget(_G, "UnitIsVisible"), m.unit) ~= false
                 and Credit(self, GuidOf(m.unit), def, spell, now)
@@ -2537,7 +2547,7 @@ local function ObserveCast(self, event, a1, a2, a3, a4)
             end
         end
         for _, d in ipairs(self.defs) do
-            if d.grp == name and self:IsRaidWide(d) and CreditRoster(self, d, name, now) then
+            if d.grp == name and self:IsRaidWide(d) and CreditRoster(self, d, name, a3, now) then
                 changed = true
             end
         end

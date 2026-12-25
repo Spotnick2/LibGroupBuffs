@@ -501,11 +501,13 @@ and the like name those sections.
     a level that is secret, nil, 0 or -1: the bare name, as before. Ranks the player skipped don't
     count (`def.snglKnown` / `.grpKnown`, filled by `RefreshSpells`).
   - A member too low for the group rank is never its target, and doesn't count in `GroupNeeders`,
-    `PickRaidTarget` or the credit of a raid-wide cast. When only such members miss the buff, the
+    `PickRaidTarget`. The credit of a raid-wide cast goes by the rank that was cast (its SUCCEEDED's
+    spell ID in `grpRanks`), which from the spellbook can be a lower one. When only such members miss the buff, the
     left click is the single form on one of them (`LowMissing`), across the raid for a raid-wide def.
   - No known rank lands (`Engine:TooLow`): never picked, counted in `nLow` and `byUnit[unit].low` and
     in nothing else, and drawn as LOW / "too low level". Wearing the buff anyway, they are `HAS`.
-  - A refusal (below) is of the rank **that member** would get.
+  - A refusal (below) is of the rank **that member** would get. A cast an r39-r53 copy saw sent has
+    no `ranks`: it is judged by the highest rank, as that copy did.
   - **Measured** (the owner, 2026-12-24): Arcane Intellect rank 5 (level 56) refused on a level 21,
     rank 3 (level 28) landed; a numeric ID in `spell` casts that rank (GlassRaidFrames
     `docs/FOREVER-PROBE.md`). **Unmeasured**: the limit itself (level + 10 is the classic rule),
