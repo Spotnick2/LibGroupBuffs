@@ -5943,9 +5943,10 @@ end
 --     answers the button name "revived", and the secure handler then reads
 --     type-revived, spell-revived and unit-revived. The last is the snippets'
 --     alone, and it is who the next click goes to, so the tooltip reads it.
---   * Both mouse edges arrive and exactly one casts (API.ClickEdges). Both aim
---     alike; only the release counts as a click, and only for the revival the
---     press was aimed at.
+--   * Both mouse edges arrive and exactly one casts (API.ClickEdges), which a
+--     snippet can't tell. So the press picks and the release keeps that pick,
+--     whichever casts: a release goes to the revival the press was aimed at, or
+--     where the press went when that was today's aim. The release counts it.
 --   * A snippet can't know whether a cast landed: out of range, or on the
 --     global cooldown, nothing went out. So each revival gets TWO clicks per
 --     row, whoever had fewest first, then whoever came back first.
@@ -5953,6 +5954,9 @@ end
 --     be somebody else, so nobody is redirected until the next rebuild
 --     (lgb-stale). The click asks as well, ahead of the driver's next poll.
 --     One leaving and one joining between two polls isn't seen.
+--   * A member moved to another subgroup in the fight is followed in the row
+--     they were in at the last rebuild. That row still lists them, the whole
+--     window being as it was then, and they need the buff wherever they stand.
 --   * Dead already at the pull counts too: they have no buffs either, and the
 --     aim wired before the pull passed them over.
 --   * Not for pets (unmeasured), nor hunters: a snippet can't ask
@@ -5964,9 +5968,9 @@ end
 local REVIVE_REV = 1
 local REVIVE_BODIES = {
     -- Who a row's right click goes to: written on the row, and returned with
-    -- the number of their revival.
+    -- the number of their revival. With `only`, that revival or nobody.
     ["lgb-aim"] = [[
-        local i = ...
+        local i, only = ...
         local row = self:GetFrameRef("row" .. i)
         if not row then return end
         local units, best, clicks, turn = row:GetAttribute("lgb-units"), nil, nil, nil
@@ -5976,7 +5980,7 @@ local REVIVE_BODIES = {
         if units and not self:GetAttribute("lgb-stale") and SecureCmdOptionParse("[combat] 1") then
             for unit, n in pairs(order) do
                 local c = clicked[i .. "/" .. n] or 0
-                if c < 2 and strfind(units, " " .. unit .. " ", 1, true)
+                if c < 2 and (not only or n == only) and strfind(units, " " .. unit .. " ", 1, true)
                     and UnitExists(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit)
                     and (not best or c < clicks or (c == clicks and n < turn)) then
                     best, clicks, turn = unit, c, n
@@ -6013,15 +6017,23 @@ local REVIVE_BODIES = {
     ["lgb-click"] = [[
         local i, button, down = ...
         if button ~= "RightButton" then return end
-        if down then pressed[i] = nil end
+        -- 0, no revival's number: the press went to today's aim. nil: no press
+        -- was seen.
+        local held = pressed[i]
+        pressed[i] = down and 0 or nil
         if IsModifierKeyDown() then return end
-        local unit, turn = self:RunAttribute("lgb-aim", i)
-        if down then pressed[i] = turn end
-        if unit then return "revived", turn end
+        local unit, turn = self:RunAttribute("lgb-aim", i, not down and held or nil)
+        if unit then
+            if down then pressed[i] = turn end
+            return "revived", turn
+        end
+        -- Today's aim, for the press took it or its member can't be cast on any
+        -- more. The row names the next one again.
+        if held and not down then self:RunAttribute("lgb-aim", i) end
     ]],
     ["lgb-clicked"] = [[
         local i, turn, down = ...
-        if down or pressed[i] ~= turn then return end
+        if down then return end
         local key = i .. "/" .. turn
         clicked[key] = (clicked[key] or 0) + 1
         self:RunAttribute("lgb-aim", i)

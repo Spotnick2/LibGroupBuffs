@@ -210,19 +210,74 @@ pull()
 die("party3")
 goes(row(), today, "a hunter: as before")
 
--- Revived with the button held: the press went to today's target, so the
--- release isn't one of theirs.
-party({ keyDown = true })
+-- The roster changing with the button held. The release keeps the press's pick,
+-- so a click is counted for whoever it was cast on, whichever edge casts.
+local function held(during, unit, what)
+    WoW.secureActions = {}
+    WoW.click(row(), "RightButton", true)
+    during()
+    WoW.click(row(), "RightButton", false)
+    local a = WoW.secureActions
+    H.check(#a == 1 and a[1].unit == unit and a[1].spell == SNGL,
+        what .. ": one cast, on " .. tostring(unit) .. " (" .. #a .. ", " .. tostring(a[1] and a[1].unit) .. ")")
+end
+for _, keyDown in ipairs({ false, true }) do
+    local w = keyDown and " (casts on press)" or " (casts on release)"
+    party({ keyDown = keyDown })
+    today = row():GetAttribute("unit2")
+    pull()
+    held(function() die("party2") end, today, "held through a revival, as wired" .. w)
+    H.eq(row():GetAttribute("unit-revived"), "party2", "and the row still names them next" .. w)
+    goes(row(), "party2", "they still have their first click" .. w)
+    goes(row(), "party2", "and their second" .. w)
+    goes(row(), today, "and no third" .. w)
+
+    -- Somebody else becomes the better pick while the button is down.
+    party({ keyDown = keyDown })
+    today = row():GetAttribute("unit2")
+    pull()
+    die("party2")
+    goes(row(), "party2", "their first" .. w)
+    held(function() die("party1") end, "party2", "held while another came back: whom the press took" .. w)
+    goes(row(), "party1", "the other's first" .. w)
+    goes(row(), "party1", "the other's second" .. w)
+    goes(row(), today, "nobody has a third" .. w)
+
+    -- The press's member dies again before the release, another is waiting.
+    party({ keyDown = keyDown })
+    today = row():GetAttribute("unit2")
+    pull()
+    die("party2")
+    die("party1")
+    held(function() dead("party2") end, keyDown and "party2" or today, "held while they died again" .. w)
+    H.eq(row():GetAttribute("unit-revived"), "party1", "the other is named next" .. w)
+    goes(row(), "party1", "and has both clicks" .. w)
+    goes(row(), "party1", "and has both clicks, the second" .. w)
+    goes(row(), today, "then as before" .. w)
+
+    -- A press with a modifier went nowhere, so neither does its release.
+    party({ keyDown = keyDown })
+    pull()
+    die("party2")
+    WoW.modifier = true
+    WoW.click(row(), "RightButton", true)
+    WoW.modifier = nil
+    WoW.click(row(), "RightButton", false)
+    goes(row(), "party2", "a modified press isn't counted" .. w)
+    goes(row(), "party2", "nor takes one of the two" .. w)
+end
+
+-- A release with no press (a macro's /click): the redirect, and it's counted.
+party()
 today = row():GetAttribute("unit2")
 pull()
-WoW.secureActions = {}
-WoW.click(row(), "RightButton", true)
+goes(row(), today, "a whole click first, which leaves nothing behind")
 die("party2")
-WoW.click(row(), "RightButton", false)
-H.check(#WoW.secureActions == 1 and WoW.secureActions[1].unit == today, "held through a revival: one cast, as wired")
-goes(row(), "party2", "they still have their first click")
-goes(row(), "party2", "and their second")
-goes(row(), today, "and no third")
+for n = 1, 3 do
+    WoW.secureActions = {}
+    WoW.click(row(), "RightButton", false)
+    H.eq(WoW.secureActions[1] and WoW.secureActions[1].unit, n < 3 and "party2" or today, "a release alone, " .. n)
+end
 
 -- Only the group form known: a redirect would spend a reagent.
 party()
@@ -298,6 +353,33 @@ goes(one, "raid1", "raid1, in the first group")
 goes(two, "raid8", "raid8 still, in the second")
 goes(two, t2, "and raid1 isn't taken for the second group's raid10")
 
+-- Moved to another subgroup in the fight: the rows are as they were at the
+-- pull, so the one that still lists them follows them.
+raid()
+one, two = row(1), row(2)
+t1, t2 = one:GetAttribute("unit2"), two:GetAttribute("unit2")
+pull()
+WoW.raidRoster[8].subgroup = 1
+die("raid8")
+ui:Update()
+local listed
+for _, m in ipairs(two._members) do listed = listed or m.unit == "raid8" end
+H.check(listed, "moved in combat: still listed in the row they were in")
+goes(two, "raid8", "and followed there")
+goes(one, t1, "not in the row of their new subgroup")
+goes(two, "raid8", "the second click")
+ends()
+ui:Update()
+one, two = row(1), row(2)
+pull()
+die("raid8")
+goes(one, "raid8", "after a rebuild, in the new one")
+goes(two, two:GetAttribute("unit2"), "and no longer in the old")
+
+raid()
+one, two = row(1), row(2)
+t1, t2 = one:GetAttribute("unit2"), two:GetAttribute("unit2")
+pull()
 -- raid7 leaves: everybody after them moves up one, so raid8 is somebody else.
 die("raid8")
 local raid8 = WoW.units.raid8

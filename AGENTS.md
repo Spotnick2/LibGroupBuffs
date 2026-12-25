@@ -629,10 +629,13 @@ and the like name those sections.
       revival and row, since a click out of range or on the global cooldown casts nothing and no
       snippet can know; fewest clicks first, then first back. Dead again: off the list. Dead already at
       the pull and back during it counts: the aim wired then passed them over.
-    - **Both mouse edges aim, only the release counts**, and only for the revival the press was aimed at.
+    - **The press picks, the release keeps that pick and counts it** (Codex on #168): a snippet can't
+      tell which edge casts, so both must go to the same member. The press's member dead by then:
+      today's aim, uncounted.
     - **Units are positions.** Any change of the group's size in combat (`lgb-group`, asked by a driver
       and again at the click) stops it until the next rebuild. A leave and a join between two polls
-      isn't seen.
+      isn't seen. A move to another subgroup doesn't stop it: the window's rows are as they were at the
+      last rebuild and still list the member there, and they need the buff wherever they stand.
     - **Left out:** pets (unmeasured) and hunters (`UnitIsFeignDeath` isn't on the restricted list, so
       a feign could pass for a death and a revival; whether `[dead]` holds for one is unmeasured).
     - The combat tooltip reads `unit-revived`, so it names who the next click goes to.
