@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 53
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 54
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -1262,6 +1262,7 @@ do -- Engine ==================================================================
 --
 -- A def is { id, snglID, grpID (optional), sngl, grp (enUS fallbacks),
 -- duration (seed), grpDuration (optional: the group form's, when longer),
+-- snglRanks, grpRanks (optional: { { spell ID, level }, ... }, lowest first),
 -- ... }; anything else on it is the addon's own. The engine
 -- fills in the localized names, `names` and `hasSingle` / `hasGroup`.
 --
@@ -1296,6 +1297,25 @@ local function OptionalFunction(host, key)
         Fail(key .. " must be a function or nil")
     end
     return host[key]
+end
+
+-- A rank list out of order would arm the wrong rank silently, so it is a load
+-- error.
+local function CheckRanks(def, field)
+    local list = def[field]
+    if list == nil then return end
+    local why = "def " .. def.id .. ": " .. field
+        .. " must list { spell ID, level } pairs, lowest rank first, or be nil"
+    if type(list) ~= "table" or #list == 0 then error("LibGroupBuffs Engine.New: " .. why, 3) end
+    local last = 0
+    for _, rank in ipairs(list) do
+        if type(rank) ~= "table" or type(rank[1]) ~= "number" or type(rank[2]) ~= "number"
+            or rank[2] <= last
+        then
+            error("LibGroupBuffs Engine.New: " .. why, 3)
+        end
+        last = rank[2]
+    end
 end
 
 function Engine.New(host)
@@ -1338,6 +1358,10 @@ function Engine.New(host)
         -- single's (r43, #121; see Methods:GroupOutlasts).
         if def.grpDuration ~= nil and (type(def.grpDuration) ~= "number" or def.grpDuration <= 0) then
             Fail("def " .. def.id .. ": grpDuration must be a number of seconds above 0, or nil")
+        end
+        -- Each form's ranks and their levels (r54, #169). See Methods:SpellOn.
+        for _, field in ipairs({ "snglRanks", "grpRanks" }) do
+            CheckRanks(def, field)
         end
         -- Auras that cover this buff (r38, #95): a stronger buff the client
         -- refuses to cast over. See Methods:CoverOf.
@@ -1475,6 +1499,104 @@ local function CoverNames(d)
     return d.coverNames
 end
 
+-- The rank a button armed with this spell name casts: the client's highest
+-- known, which is what C_Spell.GetSpellInfo(name) answers (measured, #97:
+-- 1245 for Fortitude at level 36, the rank SENT carried).
+local function CastRank(spell)
+    if not spell then return nil end
+    local info = lib.API.SpellInfo(spell)
+    local id = info and info.spellID
+    return type(id) == "number" and id or nil
+end
+
+-- ─── Ranks and a member's level (r54, #169) ─────────────────────────────────
+--
+-- A click armed with the bare name casts the highest known rank, and the client
+-- refuses that on a member too low for it: "Target is too low level". It lowers
+-- nothing by itself, from its own spellbook either (the owner, 2026-12-24:
+-- Arcane Intellect rank 5, level 56, refused on a level 21; rank 3, level 28,
+-- landed).
+--
+-- The limit used is the classic rule: a rank lands on a member whose level + 10
+-- is at least the rank's own. NOT measured here; the check above only fits it.
+--
+-- The levels are the host's data (def.snglRanks, def.grpRanks), like the def's
+-- IDs. What C_Spell.GetSpellLevelLearned answers is unmeasured, so it isn't
+-- asked. Without a list, or with the client's top rank missing from it, a form
+-- is cast by name as before; so it is on a member whose level can't be read. A
+-- rank is never lowered on a guess.
+--
+-- A lower rank is armed by its spell ID, which the client casts as that rank
+-- (measured, GlassRaidFrames docs/FOREVER-PROBE.md: spell = 686 sent rank 1 of
+-- Shadow Bolt with rank 3 known).
+local RANK_REACH = 10
+
+-- { top = level, { id, level, rank }, ... } of the ranks the player knows, or
+-- nil when the list can't say what the bare name casts. A rank skipped at the
+-- trainer isn't in it.
+local function KnownRanks(list, name)
+    if not list then return nil end
+    local cast, out = CastRank(name), {}
+    if not cast then return nil end
+    for i, rank in ipairs(list) do
+        if rank[1] == cast or lib.API.KnowsSpell(rank[1]) then
+            out[#out + 1] = { id = rank[1], level = rank[2], rank = i }
+        end
+        if rank[1] == cast then
+            out.top = rank[2]
+            return out
+        end
+    end
+    return nil
+end
+
+-- A unit's level, or nil when the client won't say: secret (it throws on the
+-- comparison), 0, or -1.
+local function LevelOf(unit)
+    local ok, level = pcall(function()
+        local l = UnitLevel(unit)
+        if type(l) == "number" and l > 0 then return l end
+        return nil
+    end)
+    return ok and level or nil
+end
+
+-- What to arm to cast `form` (def.sngl or def.grp) on this unit: the name, for
+-- the highest known rank; a lower rank's spell ID; or nil when no rank lands.
+-- The group form has only its highest rank: one too high for them may still
+-- land on the rest of the raid, and whether it skips them is unmeasured.
+function Methods:SpellOn(unit, def, form)
+    if not form then return nil end
+    local known
+    if form == def.sngl then known = def.snglKnown elseif form == def.grp then known = def.grpKnown end
+    local level = known and LevelOf(unit)
+    if not level or level + RANK_REACH >= known.top then return form end
+    if form == def.sngl then
+        for i = #known, 1, -1 do
+            if level + RANK_REACH >= known[i].level then return known[i].id end
+        end
+    end
+    return nil
+end
+
+-- Whether no form the player knows lands on them, so they can't be given it.
+function Methods:TooLow(unit, def)
+    if not (def.snglKnown or def.grpKnown) then return false end
+    if def.hasSingle and self:SpellOn(unit, def, def.sngl) then return false end
+    if def.hasGroup and self:SpellOn(unit, def, def.grp) then return false end
+    return true
+end
+
+-- What a button carries, for display: the form's name, and the rank's number
+-- when it is a lower one.
+function Methods:SpellLabel(def, spell)
+    if type(spell) ~= "number" then return spell, nil end
+    for _, known in ipairs(def.snglKnown or {}) do
+        if known.id == spell then return def.sngl, known.rank end
+    end
+    return def.sngl, nil
+end
+
 function Methods:RefreshSpells()
     local API = lib.API
     for _, d in ipairs(self.defs) do
@@ -1483,6 +1605,8 @@ function Methods:RefreshSpells()
         d.names = { d.sngl, d.grp }
         d.hasSingle = API.KnowsSpell(d.snglID) and true or false
         d.hasGroup = (d.grpID and API.KnowsSpell(d.grpID)) and true or false
+        d.snglKnown = d.hasSingle and KnownRanks(d.snglRanks, d.sngl) or nil
+        d.grpKnown = d.hasGroup and KnownRanks(d.grpRanks, d.grp) or nil
         ResolveCovers(d)
     end
     -- Every name anybody is tracking, in one list. An aura pass walks a unit
@@ -2113,14 +2237,11 @@ end
 
 -- GuidOf is defined above BuffRem, which reads cast evidence by it (r47).
 
--- The rank a button armed with this spell name casts: the client's highest
--- known, which is what C_Spell.GetSpellInfo(name) answers (measured, #97:
--- 1245 for Fortitude at level 36, the rank SENT carried).
-local function CastRank(spell)
-    if not spell then return nil end
-    local info = lib.API.SpellInfo(spell)
-    local id = info and info.spellID
-    return type(id) == "number" and id or nil
+-- The rank of the single form the window casts on this member (r54, #169).
+local function RankOn(self, unit, def)
+    local spell = self:SpellOn(unit, def, def.sngl)
+    if type(spell) == "number" then return spell end
+    return CastRank(spell)
 end
 
 local function DropRecord(R, key, defId)
@@ -2144,7 +2265,7 @@ function Methods:RefusalOf(unit, def, state)
     local recs = key and R.byKey[key]
     local rec = recs and recs[def.id]
     if not rec then return nil end
-    local rank = CastRank(def.sngl)
+    local rank = RankOn(self, unit, def)
     if GetTime() >= rec.retryAt or rank ~= rec.spellID then
         DropRecord(R, key, def.id)
         return nil
@@ -2209,9 +2330,10 @@ end
 --     count for ambiguity;
 --   - the player's target, mouseover or focus being someone else with that
 --     name: the cast may well have gone to them (Codex, 6045a9a).
--- In a raid "player" and its raidN are one member, one GUID.
+-- In a raid "player" and its raidN are one member, one GUID. The second return
+-- is a unit of theirs, for what is asked in the same moment.
 local function ResolveTarget(name)
-    local found, foundPet
+    local found, foundPet, foundUnit
     for _, u in ipairs(RosterUnits()) do
         local same = Named(u, name)
         if same == nil then return nil end
@@ -2219,7 +2341,7 @@ local function ResolveTarget(name)
             local key = GuidOf(u)
             if not key then return nil end
             if found and found ~= key then return nil end
-            found = key
+            found, foundUnit = key, foundUnit or u
             foundPet = foundPet or IsPetToken(u)
         end
     end
@@ -2229,7 +2351,7 @@ local function ResolveTarget(name)
         if same == nil then return nil end
         if same and GuidOf(u) ~= found then return nil end
     end
-    return found
+    return found, foundUnit
 end
 
 -- The defs whose single form this spell ID is a rank of, or nil.
@@ -2246,9 +2368,12 @@ local function SingleDefs(self, spellID)
     return out
 end
 
--- Only a bounce of the rank the window casts is kept: a lower rank from the
--- spellbook says nothing about it, and storing it would overwrite a live
--- record of the rank that matters (Codex, 6045a9a).
+-- Only a bounce of the rank the window casts on them is kept: another rank from
+-- the spellbook says nothing about it, and storing it would overwrite a live
+-- record of the rank that matters (Codex, 6045a9a). That rank was settled as
+-- the cast went out (c.ranks): the unit may name somebody else by now. A copy
+-- before r54 kept no ranks, and one of its casts can be answered here after an
+-- upgrade: its own check then, the highest rank (Codex on #170).
 local function LearnRefusal(R, c)
     local changed = false
     local recs = R.byKey[c.key] or {}
@@ -2257,7 +2382,9 @@ local function LearnRefusal(R, c)
         local old = recs[d.id]
         -- A refresh never extends a record: only its own deadline ends it.
         local live = old and old.spellID == c.spellID and GetTime() < old.retryAt
-        if CastRank(d.sngl) == c.spellID and not live then
+        local rank
+        if c.ranks then rank = c.ranks[d.id] else rank = CastRank(d.sngl) end
+        if rank == c.spellID and not live then
             recs[d.id] = { spellID = c.spellID, reason = REFUSAL_REASON, retryAt = GetTime() + REFUSAL_HOLD }
             changed = true
         end
@@ -2277,9 +2404,11 @@ local function Observe(self, R, event, a1, a2, a3, a4)
         if a1 ~= "player" or a3 == nil then return false end
         local defs = SingleDefs(self, a4)
         if not defs then return false end
-        local key = ResolveTarget(a2)
+        local key, unit = ResolveTarget(a2)
         if not key then return false end
-        R.casts[a3] = { key = key, defs = defs, spellID = a4, at = now }
+        local ranks = {}
+        for _, d in ipairs(defs) do ranks[d.id] = RankOn(self, unit, d) end
+        R.casts[a3] = { key = key, defs = defs, ranks = ranks, spellID = a4, at = now }
         return false
     end
     if event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_FAILED_QUIET" then
@@ -2346,15 +2475,23 @@ end
 -- covers the raid. A member with no readable GUID is skipped, and so is one
 -- it can't have reached (r51, #155: they would show a time): offline, too far
 -- to be visible, or dead, whose earlier credit goes too. Range can't say: the
--- group form has none, and it lands past the single form's (#138).
-local function CreditRoster(self, def, spell, now)
+-- group form has none, and it lands past the single form's (#138). Nor is one
+-- too low for its rank (r54, #169): whether it lands on them is unmeasured. The
+-- rank is the one that was cast, which from the spellbook can be a lower one
+-- than the window's (Codex on #170); one the host didn't list limits nobody.
+local function CreditRoster(self, def, spell, spellID, now)
     local groups, ord = self:GatherGroups()
+    local needs
+    for _, rank in ipairs(def.grpRanks or {}) do
+        if rank[1] == spellID then needs = rank[2] - RANK_REACH end
+    end
     local any = false
     for _, gNum in ipairs(ord) do
         for _, m in ipairs(self:MembersFor(def, groups[gNum]) or {}) do
             if IsDead(m.unit) then
                 ForgetDead(self, m.unit, def)
-            elseif Ask(UnitIsConnected, m.unit) ~= false
+            elseif (not needs or (LevelOf(m.unit) or needs) >= needs)
+                and Ask(UnitIsConnected, m.unit) ~= false
                 and Ask(rawget(_G, "UnitIsVisible"), m.unit) ~= false
                 and Credit(self, GuidOf(m.unit), def, spell, now)
             then
@@ -2410,7 +2547,7 @@ local function ObserveCast(self, event, a1, a2, a3, a4)
             end
         end
         for _, d in ipairs(self.defs) do
-            if d.grp == name and self:IsRaidWide(d) and CreditRoster(self, d, name, now) then
+            if d.grp == name and self:IsRaidWide(d) and CreditRoster(self, d, name, a3, now) then
                 changed = true
             end
         end
@@ -2507,12 +2644,14 @@ end
 -- it answering). The single form's range is then the evidence: its 30 yards
 -- are inside the group form's area. A member out of the single form's range
 -- may still be reached, so that stays UNKNOWN, never OUT_RANGE. UnitIsVisible
--- can't settle it: it was true for a member the cast did not reach.
+-- can't settle it: it was true for a member the cast did not reach. The single
+-- form is asked about at the rank this member would get (r54, #169).
 function Methods:Reach(unit, def, spell)
-    local range = lib.API.SpellRange(unit, spell)
+    local single = self:SpellOn(unit, def, def.sngl) or def.sngl
+    local range = lib.API.SpellRange(unit, (spell ~= nil and spell == def.sngl) and single or spell)
     if range == "UNKNOWN" and spell ~= nil and spell == def.grp
         and self:IsRaidWide(def)
-        and lib.API.SpellRange(unit, def.sngl) == "IN_RANGE"
+        and lib.API.SpellRange(unit, single) == "IN_RANGE"
     then
         return "IN_RANGE"
     end
@@ -2565,8 +2704,11 @@ local function PickCandidate(self, members, def, anyValid, requireInRange, st, u
             end
             -- A covered member is skipped by every branch, the two fallbacks
             -- included: the cast would be refused, whoever ends up aimed at
-            -- them (#95). So is one the client just refused it on (#97).
-            if not cover and not (single and refused) then
+            -- them (#95). So is one the client just refused it on (#97), and
+            -- one too low for it (r54, #169).
+            if not cover and not (single and refused)
+                and (not spell or self:SpellOn(m.unit, def, spell))
+            then
                 firstValid = firstValid or m.unit
                 if state == ST_MISSING then return m.unit end
                 -- An estimate ranks by its time too (r51): the top-up goes to
@@ -2599,6 +2741,35 @@ end
 function Methods:PickTarget(members, def, anyValid, st, useRefusals)
     return PickCandidate(self, members, def, anyValid, true, st, useRefusals)
         or PickCandidate(self, members, def, anyValid, false, st, useRefusals)
+end
+
+-- The member the left click gives the single form instead of the group form
+-- (r54, #169), or nil: everybody missing the buff is too low for the group
+-- rank, so its reagent would buy nothing for them. Out of the single form's
+-- range doesn't count, or one far away would hold the group form off for good.
+function Methods:LowMissing(members, def, useRefusals)
+    if not (def.hasSingle and def.hasGroup and def.grpKnown) then return nil end
+    local anyLow = false
+    for _, m in ipairs(members) do
+        if not self:SpellOn(m.unit, def, def.grp) then anyLow = true break end
+    end
+    if not anyLow then return nil end   -- the usual case, with no aura read
+    local low
+    for _, m in ipairs(members) do
+        if self:IsValidTarget(m.unit) then
+            local _, _, state, _, _, cover = MemberState(self, m.unit, def)
+            if state == ST_MISSING and not cover then
+                if self:SpellOn(m.unit, def, def.grp) then return nil end
+                if not low and self:SpellOn(m.unit, def, def.sngl)
+                    and self:Reach(m.unit, def, def.sngl) ~= "OUT_RANGE"
+                    and not (useRefusals and self:RefusalOf(m.unit, def, state))
+                then
+                    low = m.unit
+                end
+            end
+        end
+    end
+    return low
 end
 
 -- Whether a def's group form lasts longer than its single form (r43, #121):
@@ -2711,13 +2882,16 @@ end
 -- of: missing; on the single form alone when the group form lasts longer
 -- (GroupOutlasts); a group form (or single-only form) under REFRESH_SEC.
 -- Independent of the host's buffDuration: these are who the reagent buys
--- something for. BLOCKED, UNKNOWN and remembered reads never count.
+-- something for. BLOCKED, UNKNOWN and remembered reads never count, nor does a
+-- member too low for the group rank (r54, #169).
 function Methods:GroupNeeders(members, def)
     if not def.grp or not members then return 0 end
     local outlasts = self:GroupOutlasts(def)
     local n = 0
     for _, m in ipairs(members) do
-        if self:IsValidTarget(m.unit) and self:Reach(m.unit, def, def.grp) == "IN_RANGE" then
+        if self:IsValidTarget(m.unit) and self:SpellOn(m.unit, def, def.grp)
+            and self:Reach(m.unit, def, def.grp) == "IN_RANGE"
+        then
             local cover, _, coverLive = self:CoverOf(m.unit, def)
             if cover == false and coverLive then
                 local rem, _, state, spell, basis = self:BuffRem(m.unit, def)
@@ -2756,8 +2930,8 @@ function Methods:PickRaidTarget(members, def, st, atClick)
         -- PickTarget skips them - so counting them here left every row armed
         -- forever and handed the click an already-buffed member instead. One
         -- disconnected raider would have restored the exact reagent waste this
-        -- exists to stop.
-        if self:IsValidTarget(m.unit) then
+        -- exists to stop. One too low for the group rank is the same (#169).
+        if self:IsValidTarget(m.unit) and self:SpellOn(m.unit, def, def.grp) then
             local known = st and st.byUnit and st.byUnit[m.unit]
             local rem, state, spell, basis, cover
             if known and known.state then
@@ -2965,13 +3139,17 @@ end
 -- since (LifeOf). nOffline are the offline ones. nDead counts every dead member
 -- not known to have it, one never read (nUnknown) included. byUnit says who, in
 -- `life`. nMiss still counts them all.
+--
+-- nLow (r54, #169): connected members without the buff whom no known rank lands
+-- on (TooLow). Counted in nothing else, as nobody can cast it on them; byUnit
+-- says so in `low`.
 function Methods:GroupStat(members, def)
     local minR, minDur, miss, unknown, covered, refusedN = PERMANENT, 0, {}, 0, 0, 0
     -- Misses read this pass, offline members included (r47, #130): the rest
     -- are remembered or ran out, and are drawn as such.
     local missLive = 0
     local nEst, estR, nRanOut = 0, 0, 0
-    local nNeed, nNeedNow, nDead, nOffline = 0, 0, 0, 0
+    local nNeed, nNeedNow, nDead, nOffline, nLow = 0, 0, 0, 0, 0
     local byUnit = {}
     for _, m in ipairs(members) do
         if not UnitIsConnected(m.unit) then
@@ -2985,12 +3163,16 @@ function Methods:GroupStat(members, def)
             -- are missing it.
             local refused = self:RefusalOf(m.unit, def, state)
             if refused then refusedN = refusedN + 1 end
-            local life = not cover and self:LifeOf(m.unit, def, state, basis) or nil
+            local low = not cover and state ~= ST_HAS and self:TooLow(m.unit, def) or nil
+            local life = not cover and not low and self:LifeOf(m.unit, def, state, basis) or nil
             if life == "dead" then nDead = nDead + 1 end
             byUnit[m.unit] = { rem = r, state = state, basis = basis, spell = spell,
-                               covered = cover, coverRem = coverRem, refused = refused, life = life }
+                               covered = cover, coverRem = coverRem, refused = refused, life = life,
+                               low = low }
             if cover then
                 covered = covered + 1
+            elseif low then
+                nLow = nLow + 1
             elseif state == ST_UNKNOWN then
                 unknown = unknown + 1
                 if basis == "cast" and r > 0 then
@@ -3028,6 +3210,7 @@ function Methods:GroupStat(members, def)
         nDead    = nDead,
         nOffline = nOffline,
         nCovered = covered,
+        nLow     = nLow,
         nRefused = refusedN,
         nTotal   = #members,
         -- Each member's state during this pass, with where it came from, so
@@ -3386,6 +3569,8 @@ for key, colour in pairs({
     -- r53 (#166): dead, so nobody can buff them yet. Always beside a count or
     -- the word DEAD, never a time or a "?".
     DEAD = { 0.72, 0.72, 0.72 },
+    -- r54 (#169): no known rank lands on them. The word LOW beside it.
+    LOW = { 0.72, 0.72, 0.72 },
 }) do
     local t = UI.STATE_COLOUR[key] or {}
     UI.STATE_COLOUR[key] = t
@@ -4203,7 +4388,9 @@ function Methods:ApplyRowVisuals(r, st)
     -- And when they are all dead: nobody can be buffed yet (r53, #166).
     local nEst = st.nEst or 0
     local allDead = (st.nDead or 0) > 0 and st.nDead == st.nTotal
-    if allDead or st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
+    -- And when nobody is high enough for any known rank (r54, #169).
+    local allLow = (st.nLow or 0) > 0 and st.nLow == st.nTotal
+    if allDead or allLow or st.nUnknown == st.nTotal or (nEst > 0 and st.nMiss == 0 and nEst == st.nUnknown) then
         SetFill(r, ROW_H, 0.30, 0.30, 0.30, 0.75)
     elseif st.allHave then
         SetFill(r, ROW_H, 0.10, 0.65, 0.20, 0.80)
@@ -4235,6 +4422,10 @@ function Methods:ApplyRowVisuals(r, st)
         r.missAll:SetText("DEAD")
         r.missAll:SetTextColor(unpack(COLOUR.DEAD))
         r.missAll:Show()
+    elseif allLow then
+        r.missAll:SetText("LOW")
+        r.missAll:SetTextColor(unpack(COLOUR.LOW))
+        r.missAll:Show()
     elseif st.nUnknown == st.nTotal then
         r.missAll:SetText("?")
         r.missAll:SetTextColor(unpack(COLOUR.UNKNOWN))
@@ -4264,10 +4455,17 @@ local function PopRowTipKey(pr)
     if pr._cover and pr._def then
         return "cover:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. pr._cover
     end
+    if pr._low and pr._def then
+        return "low:" .. who .. ":" .. tostring(pr._def.id)
+    end
     if pr._refused and pr._def then
         -- With what the "?", MISS or time beside it rests on (r51).
         return "refused:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._refused.retryAt)
             .. ":" .. tostring(pr._lastKnown) .. ":" .. tostring(pr._castSpell)
+    end
+    if pr._lowGroup and pr._def then
+        return "lowgroup:" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._lastKnown)
+            .. ":" .. tostring(pr._castSpell)
     end
     -- An answer that is not this moment's read (r47, #130).
     -- The spell cast is in the key: a single form after the Prayer renames it
@@ -4276,6 +4474,18 @@ local function PopRowTipKey(pr)
         return pr._lastKnown .. ":" .. who .. ":" .. tostring(pr._def.id) .. ":" .. tostring(pr._castSpell)
     end
     return nil
+end
+
+-- What a popover button carries to cast `form` on its member: their own rank,
+-- and the single form for one too low for the group rank (r54, #169). nil when
+-- nothing lands.
+local function PopArm(self, unit, def, form)
+    local engine = self.engine
+    local spell = engine:SpellOn(unit, def, form)
+    if not spell and form and form == def.grp and def.hasSingle then
+        spell = engine:SpellOn(unit, def, def.sngl)
+    end
+    return spell
 end
 
 function Methods:ApplyPopRowVisuals(pr)
@@ -4291,12 +4501,15 @@ function Methods:ApplyPopRowVisuals(pr)
     local cover, coverRem = engine:CoverOf(unit, def)
     if cover == nil and not has then state = S.UNKNOWN end
     pr._cover = cover or nil
+    -- No known rank lands on them (r54, #169).
+    local low = not has and not cover and UnitIsConnected(unit) and engine:TooLow(unit, def)
+    pr._low = low or nil
     -- The client's last refusal on them (r39, #97): named in the tooltip.
     pr._refused = (not cover) and engine:RefusalOf(unit, def, state) or nil
     -- Not read now (r47, #130): a remembered absence, a clock that ran out,
     -- or the player's own cast since. Named in the tooltip.
     local lastKnown
-    if not has and not cover and UnitIsConnected(unit) then
+    if not has and not cover and not low and UnitIsConnected(unit) then
         if state == S.UNKNOWN then
             if basis == "cast" or basis == "expired" then lastKnown = basis end
         elseif basis == "remembered" or basis == "expired" then
@@ -4304,11 +4517,15 @@ function Methods:ApplyPopRowVisuals(pr)
         end
     end
     -- Dead without it, or revived since: the second is no old look (r53, #166).
-    local life = not has and not cover and engine:LifeOf(unit, def, state, basis) or nil
+    local life = not has and not cover and not low and engine:LifeOf(unit, def, state, basis) or nil
     if life then lastKnown = (life == "revived") and life or nil end
     pr._dead = life == "dead"
     pr._lastKnown = lastKnown
     pr._castSpell = (lastKnown == "cast") and spell or nil
+    -- The header names the group form and their left click casts the single one
+    -- (PopArm): said in the tooltip.
+    pr._lowGroup = (not low and def.grp and self.popLeft == def.grp and def.hasSingle
+        and not engine:SpellOn(unit, def, def.grp)) or nil
     -- The row's own tooltip, open under the cursor, says what was true when
     -- the mouse arrived, and OnEnter does not fire again while the mouse
     -- rests there: redraw it when that changes. Compared with what the
@@ -4329,7 +4546,7 @@ function Methods:ApplyPopRowVisuals(pr)
     if InCombatLockdown() then
         primarySpell = pr:GetAttribute("spell1")
     else
-        primarySpell = self.popLeft or engine:ClickSpells(def, self.soloLayout)
+        primarySpell = PopArm(self, unit, def, self.popLeft or (engine:ClickSpells(def, self.soloLayout)))
     end
     local range = engine:Reach(unit, def, primarySpell)
     local dur = engine:DurationFor(def, buffDur, spell)
@@ -4341,8 +4558,8 @@ function Methods:ApplyPopRowVisuals(pr)
         SetFill(pr, POP_ROW_H, 0.10, 0.65, 0.20, 0.80)   -- buffed
     elseif cover then
         SetFill(pr, POP_ROW_H, 0.15, 0.40, 0.70, 0.80)   -- covered
-    elseif life == "dead" then
-        SetFill(pr, POP_ROW_H, 0.30, 0.30, 0.30, 0.75)   -- dead: nobody can buff them yet
+    elseif low or life == "dead" then
+        SetFill(pr, POP_ROW_H, 0.30, 0.30, 0.30, 0.75)   -- nobody can buff them (yet)
     elseif state == S.UNKNOWN then
         SetFill(pr, POP_ROW_H, 0.30, 0.30, 0.30, 0.65)   -- unreadable
     else
@@ -4370,6 +4587,9 @@ function Methods:ApplyPopRowVisuals(pr)
     elseif cover then
         pr.timeTxt:SetText(UI.FmtTime(coverRem or 0))
         pr.timeTxt:SetTextColor(unpack(COLOUR.COVERED))
+    elseif low then
+        pr.timeTxt:SetText("LOW")
+        pr.timeTxt:SetTextColor(unpack(COLOUR.LOW))
     elseif life == "dead" then
         pr.timeTxt:SetText("DEAD")
         pr.timeTxt:SetTextColor(unpack(COLOUR.DEAD))
@@ -5048,10 +5268,10 @@ function Methods:UpdatePopover(anchorRow, members, def)
         -- Left: the primary spell on this person (a group spell covers their
         -- subgroup). Right: the secondary spell on this person.
         pr:SetAttribute("type1",  not preview and "spell" or nil)
-        pr:SetAttribute("spell1", popPrimary)
+        pr:SetAttribute("spell1", not preview and PopArm(self, m.unit, def, popPrimary) or nil)
         pr:SetAttribute("unit1",  not preview and m.unit or nil)
         pr:SetAttribute("type2",  not preview and "spell" or nil)
-        pr:SetAttribute("spell2", popSecondary)
+        pr:SetAttribute("spell2", not preview and PopArm(self, m.unit, def, popSecondary) or nil)
         pr:SetAttribute("unit2",  not preview and m.unit or nil)
 
         pr.classIcon:SetTexture((m.class and UI.CLASS_ICONS[m.class]) or fallbackIcon)
@@ -5115,8 +5335,9 @@ function Methods:PopRowPreClick(pr)
         -- on #124), or the host's threshold flipped (#126). The target stays
         -- the member the player chose.
         local solo = self:SoloNow()
-        pr:SetAttribute("spell1", self:PopLeftSpell(solo))
-        pr:SetAttribute("spell2", select(2, self.engine:ClickSpells(pr._def, solo)))
+        local _, secondary = self.engine:ClickSpells(pr._def, solo)
+        pr:SetAttribute("spell1", PopArm(self, pr._unit, pr._def, self:PopLeftSpell(solo)))
+        pr:SetAttribute("spell2", PopArm(self, pr._unit, pr._def, secondary))
     end
 end
 
@@ -5129,7 +5350,7 @@ function Methods:PopRowPostClick(pr)
         -- dead, offline or gone.
         local valid = self.engine:IsValidTarget(pr._unit)
         local secondary = select(2, self.engine:ClickSpells(df, self:SoloNow()))
-        pr:SetAttribute("spell2", valid and secondary or nil)
+        pr:SetAttribute("spell2", valid and PopArm(self, pr._unit, df, secondary) or nil)
         -- Every button and the header from one decision, so a fight that
         -- starts before the next tick finds them agreeing (Codex F7 on #126).
         self:SyncPopover()
@@ -5176,6 +5397,12 @@ function Methods:PopRowEnter(pr)
         GameTooltip:AddLine((def.sngl or def.grp or "this buff") .. " cannot be cast on them.",
             unpack(COLOUR.COVERED))
         GameTooltip:Show()
+    elseif pr._unit and pr._low and pr._def then
+        OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
+        GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 1, 1, 1)
+        GameTooltip:AddLine("Too low level: no rank of " .. (pr._def.sngl or "this buff")
+            .. " you know can be cast on them.", unpack(COLOUR.LOW))
+        GameTooltip:Show()
     elseif pr._unit and pr._refused and pr._def then
         -- A refusal names no aura: the client said only that something
         -- stronger is active (#97).
@@ -5189,9 +5416,13 @@ function Methods:PopRowEnter(pr)
         GameTooltip:AddLine("The window's clicks skip them for up to 30 seconds.", 0.7, 0.7, 0.7)
         AddReason(pr)
         GameTooltip:Show()
-    elseif pr._unit and pr._lastKnown and pr._def then
+    elseif pr._unit and (pr._lowGroup or pr._lastKnown) and pr._def then
         OwnTooltip(pr, "ANCHOR_RIGHT", TIP_GAP)
         GameTooltip:SetText(lib.API.UnitDisplayName(pr._unit, "Unknown"), 1, 1, 1)
+        if pr._lowGroup then
+            GameTooltip:AddLine("Too low level for " .. pr._def.grp .. ": clicks cast "
+                .. pr._def.sngl .. ".", unpack(COLOUR.LOW))
+        end
         AddReason(pr)
         GameTooltip:Show()
     end
@@ -5309,7 +5540,9 @@ end
 -- form first (LeftForm), then the target. The group form keeps r44's aim
 -- (RaidPick across the roster, or the row's own members for a party-scope
 -- def); the single form is a top-up inside the clicked row, as any
--- single-target row aims. The spell comes back even with no target.
+-- single-target row aims. The spell comes back even with no target. When only
+-- members too low for the group rank miss the buff, it is the single form on
+-- one of them, wherever in the raid they are (r54, #169: LowMissing).
 function Methods:LeftChoice(r, atClick, useRefusals, solo)
     local def = r._def
     if not def or not r._primary then return nil end
@@ -5318,6 +5551,8 @@ function Methods:LeftChoice(r, atClick, useRefusals, solo)
     local spell = self:LeftForm(def, raidList, solo)
     if not spell then return nil end
     if def.grp and spell == def.grp then
+        local low = self.engine:LowMissing(raidList or r._members, def, useRefusals)
+        if low then return def.sngl, low end
         if raidList then return spell, self:RaidPick(raidList, def, nil, atClick) end
         return spell, self.engine:PickTarget(r._members, def, true, nil, useRefusals)
     end
@@ -5355,7 +5590,7 @@ function Methods:SyncPopover()
     self.popLeft = left
     for _, pr in ipairs(self.popRows) do
         if pr._active then
-            local want = self.engine:IsValidTarget(pr._unit) and left or nil
+            local want = self.engine:IsValidTarget(pr._unit) and PopArm(self, pr._unit, def, left) or nil
             if pr:GetAttribute("spell1") ~= want then pr:SetAttribute("spell1", want) end
         end
     end
@@ -5370,7 +5605,7 @@ function Methods:PopHeaderFromWiring()
     if self.previewGroups or not def then return end
     local first, mixed = nil, false
     for _, pr in ipairs(self.popRows) do
-        local s = pr._active and pr:GetAttribute("spell1")
+        local s = pr._active and self.engine:SpellLabel(def, pr:GetAttribute("spell1"))
         if s then
             if first == nil then first = s elseif s ~= first then mixed = true end
         end
@@ -5413,7 +5648,7 @@ function Methods:ShowClickHint(row)
     -- what the button carries (Codex F4 on #126).
     local leftSpell, leftUnit, title
     if InCombatLockdown() then
-        title = row:GetAttribute("spell1")
+        title = self.engine:SpellLabel(def, row:GetAttribute("spell1"))
     elseif row._members then
         leftSpell, leftUnit = self:LeftChoice(row, true, true)
         title = leftSpell
@@ -5437,7 +5672,7 @@ function Methods:ShowClickHint(row)
             unit = row._hintRight
         end
         if not unit then return nil end   -- PreClick clears the spell here too
-        return spell, unit
+        return engine:SpellOn(unit, def, spell), unit
     end
 
     local function describe(label, spell, unit)
@@ -5451,7 +5686,10 @@ function Methods:ShowClickHint(row)
         -- is the mistake this tooltip exists to stop.
         local target = (def.hasGroup and spell == def.grp and self:GroupLabel(row._gNum))
                         or lib.API.UnitDisplayName(unit, "whoever needs it")
-        GameTooltip:AddLine(label .. "  |cffffffff" .. spell .. "|r on " .. target, 1, 1, 1)
+        -- A lower rank, for a low-level member (r54, #169), is named.
+        local name, rank = engine:SpellLabel(def, spell)
+        GameTooltip:AddLine(label .. "  |cffffffff" .. name .. "|r" .. (rank and (" rank " .. rank) or "")
+            .. " on " .. target, 1, 1, 1)
     end
 
     if wantHints then
@@ -5462,8 +5700,13 @@ function Methods:ShowClickHint(row)
             if def.grp and title == def.grp and self:NoReagent(def) then
                 GameTooltip:AddLine("       No reagent left in your bags: it can't be cast.", 1, 0.5, 0.5)
             end
-        elseif row._members and select(2, self:LeftForm(def, RaidListOf(row), self:SoloNow())) then
-            GameTooltip:AddLine("       No reagent for " .. def.grp .. " in your bags.", 1, 0.5, 0.5)
+        elseif row._members then
+            local form, noReagent = self:LeftForm(def, RaidListOf(row), self:SoloNow())
+            if noReagent then
+                GameTooltip:AddLine("       No reagent for " .. def.grp .. " in your bags.", 1, 0.5, 0.5)
+            elseif def.grp and form == def.grp and leftSpell ~= form then
+                GameTooltip:AddLine("       Too low level for " .. def.grp .. ".", unpack(COLOUR.LOW))
+            end
         end
         describe("|cffaaaaaaRight|r", resolve(2))
     end
@@ -5510,7 +5753,8 @@ end
 --   revived      seen dead during the fight and alive now, so they need it
 --   ?            never seen: joined mid-fight, or out of range at the pull
 --
--- A member the player's own cast went out to since (r47) doesn't need it as
+-- One no known rank lands on doesn't need it (r54, #169): listed apart, "too low
+-- level". A member the player's own cast went out to since (r47) doesn't need it as
 -- far as anyone can tell: counted on a line of their own (r51, #155).
 function Methods:AddNeedsList(row, def)
     if not InCombatLockdown() or not row._members then return end
@@ -5519,7 +5763,7 @@ function Methods:AddNeedsList(row, def)
     -- Not "are we in combat": if a future build stops hiding party auras, the
     -- reads work and the list is current again.
     local lastKnown = lib.API.AurasAreSecret()
-    local needs, covered, nEst = {}, {}, 0
+    local needs, covered, low, nEst = {}, {}, {}, 0
     for _, m in ipairs(row._members) do
         local known = st.byUnit[m.unit]
         if not UnitIsConnected(m.unit) then
@@ -5527,6 +5771,8 @@ function Methods:AddNeedsList(row, def)
         elseif known and known.covered then
             -- Does not need it and cannot be given it (#95): listed apart.
             covered[#covered + 1] = { m.name, known.covered, COLOUR.COVERED }
+        elseif known and known.low then
+            low[#low + 1] = m.name
         elseif known and known.life == "dead" then
             needs[#needs + 1] = { m.name, "dead", COLOUR.DEAD }
         elseif known and known.life == "revived" then
@@ -5557,7 +5803,7 @@ function Methods:AddNeedsList(row, def)
             -- the last look, and nothing has run out or gone offline since.
             GameTooltip:AddLine("Nobody needs it, from what can still be seen.",
                 0.40, 0.85, 0.40)
-        elseif #covered > 0 then
+        elseif #covered > 0 or #low > 0 then
             GameTooltip:AddLine("Nobody else needs it.", 0.40, 0.85, 0.40)
         else
             GameTooltip:AddLine("Everyone here has it.", 0.40, 0.85, 0.40)
@@ -5581,6 +5827,12 @@ function Methods:AddNeedsList(row, def)
         GameTooltip:AddLine("Covered by a stronger buff:", unpack(COLOUR.COVERED))
         for _, line in ipairs(covered) do
             GameTooltip:AddDoubleLine(line[1], line[2], 1, 1, 1, unpack(line[3]))
+        end
+    end
+    if #low > 0 then
+        GameTooltip:AddLine(" ")
+        for _, name in ipairs(low) do
+            GameTooltip:AddDoubleLine(name, "too low level", 1, 1, 1, unpack(COLOUR.LOW))
         end
     end
 end
@@ -5616,7 +5868,7 @@ function Methods:RowPreClick(r, button)
         -- group form under ten minutes a refresh (#123): out of combat only,
         -- so never on the aim a fight inherits.
         local spell, unit = self:LeftChoice(r, true, true)
-        r:SetAttribute("spell1", unit and spell or nil)
+        r:SetAttribute("spell1", unit and engine:SpellOn(unit, df, spell) or nil)
         if unit then r:SetAttribute("unit1", unit) end
     else
         if not r._secondary then
@@ -5624,7 +5876,7 @@ function Methods:RowPreClick(r, button)
             return
         end
         local unit = engine:PickTarget(ms, df, false, nil, true)
-        r:SetAttribute("spell2", unit and r._secondary or nil)
+        r:SetAttribute("spell2", unit and engine:SpellOn(unit, df, r._secondary) or nil)
         if unit then r:SetAttribute("unit2", unit) end
     end
 end
@@ -5632,7 +5884,7 @@ end
 -- The left click as a fight would inherit it, decided now.
 local function WireLeft(self, r)
     local spell, unit = self:LeftChoice(r)
-    r:SetAttribute("spell1", unit and spell or nil)
+    r:SetAttribute("spell1", unit and self.engine:SpellOn(unit, r._def, spell) or nil)
     r:SetAttribute("unit1",  unit or "player")
 end
 
@@ -5657,7 +5909,7 @@ function Methods:RowPostClick(r)
     local engine = self.engine
     local sUnit = r._secondary and engine:PickTarget(ms, df, false) or nil
     WireLeft(self, r)
-    r:SetAttribute("spell2", sUnit and r._secondary or nil)
+    r:SetAttribute("spell2", sUnit and engine:SpellOn(sUnit, df, r._secondary) or nil)
     r:SetAttribute("unit2",  sUnit or "player")
     self:ScheduleRefresh()
 end
@@ -6193,6 +6445,10 @@ local function Rebuild(self)
                 elseif left then
                     primaryUnit = engine:PickTarget(members, def, groupMode, st)
                 end
+                -- Only members too low for the group rank miss it (r54, #169):
+                -- what LeftChoice answers. The row stays a group row otherwise.
+                local low = left and left == def.grp and engine:LowMissing(castMembers, def)
+                if low then left, primaryUnit = def.sngl, low end
                 local secondaryUnit = secondary and engine:PickTarget(members, def, false, st) or nil
 
                 r:ClearAllPoints()
@@ -6220,10 +6476,10 @@ local function Rebuild(self)
                 -- when there is no group spell. Right: the single spell on
                 -- whoever needs it most.
                 r:SetAttribute("type1",  not preview and "spell" or nil)
-                r:SetAttribute("spell1", primaryUnit and left or nil)
+                r:SetAttribute("spell1", primaryUnit and engine:SpellOn(primaryUnit, def, left) or nil)
                 r:SetAttribute("unit1",  not preview and (primaryUnit or "player") or nil)
                 r:SetAttribute("type2",  not preview and "spell" or nil)
-                r:SetAttribute("spell2", secondaryUnit and secondary or nil)
+                r:SetAttribute("spell2", secondaryUnit and engine:SpellOn(secondaryUnit, def, secondary) or nil)
                 r:SetAttribute("unit2",  not preview and (secondaryUnit or "player") or nil)
 
                 r:Show()
