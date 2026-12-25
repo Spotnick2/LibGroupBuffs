@@ -489,6 +489,30 @@ and the like name those sections.
     whether Prayer of Fortitude aimed at them bounces is unmeasured. Only automatic picks skip.
   - Which IDs, whether coverage applies inside raid instances (the buff "has no effect" there),
     and whether Prayer of Fortitude or other buffs bounce too are **unmeasured**: #95.
+- **`def.snglRanks`, `def.grpRanks`** (r54, #169) — each form's ranks as `{ { spell ID, level }, ... }`,
+  lowest first, or nil; checked at `Engine.New` (pairs of numbers, levels rising). Host data, from
+  the client's SpellLevels. A click armed with the bare name casts the highest known rank, which
+  the client refuses on a low-level member ("Target is too low level") without lowering it. Rules:
+  - `Engine:SpellOn(unit, def, form)` is **the one place a form becomes what a button carries**: the
+    name for the highest known rank, a lower rank's **spell ID** (single form only), or nil when none
+    lands. Decide by name (`spell == def.grp`), and convert only when writing the attribute;
+    `Engine:SpellLabel` turns an attribute back into a name and rank for display.
+  - **A rank is never lowered on a guess.** No list, the client's top rank missing from the list, or
+    a level that is secret, nil, 0 or -1: the bare name, as before. Ranks the player skipped don't
+    count (`def.snglKnown` / `.grpKnown`, filled by `RefreshSpells`).
+  - A member too low for the group rank is never its target, and doesn't count in `GroupNeeders`,
+    `PickRaidTarget`. The credit of a raid-wide cast goes by the rank that was cast (its SUCCEEDED's
+    spell ID in `grpRanks`), which from the spellbook can be a lower one. When only such members miss the buff, the
+    left click is the single form on one of them (`LowMissing`), across the raid for a raid-wide def.
+  - No known rank lands (`Engine:TooLow`): never picked, counted in `nLow` and `byUnit[unit].low` and
+    in nothing else, and drawn as LOW / "too low level". Wearing the buff anyway, they are `HAS`.
+  - A refusal (below) is of the rank **that member** would get. A cast an r39-r53 copy saw sent has
+    no `ranks`: it is judged by the highest rank, as that copy did.
+  - **Measured** (the owner, 2026-12-24): Arcane Intellect rank 5 (level 56) refused on a level 21,
+    rank 3 (level 28) landed; a numeric ID in `spell` casts that rank (GlassRaidFrames
+    `docs/FOREVER-PROBE.md`). **Unmeasured**: the limit itself (level + 10 is the classic rule),
+    whether a raid-wide cast lands on a member too low for it, and what
+    `C_Spell.GetSpellLevelLearned` answers, which is why it isn't used.
 - **Refusal memory** (r39, #97) — for a blocker `coveredBy` can't describe: Camp Benefits
   (1229741) is one aura whose parts and values depend on the camp and the level, and the client
   exposes neither; and whether a world buff refuses Fortitude depends on the rank, which a
@@ -512,9 +536,9 @@ and the like name those sections.
     never the token fallback of `API.UnitKey`), waits by castGUID for its `FAILED`, which must
     carry the same rank, within `CAST_WINDOW` (1 s). The bounce error, which names no cast,
     counts only while exactly one failed cast waits for it. `SUCCEEDED` on a cast drops that
-    member's record. Several casts can be in flight at once. Only the rank the window casts now
-    (`CastRank`) is stored: a lower rank from the spellbook teaches nothing and never overwrites a
-    live record. Not learned: a secret, ambiguous or outside-the-group target, a match with no
+    member's record. Several casts can be in flight at once. Only the rank the window would
+    cast on that member (`RankOn`) is stored: another rank from the spellbook teaches nothing and
+    never overwrites a live record. Not learned: a secret, ambiguous or outside-the-group target, a match with no
     readable GUID, **a pet** (its name isn't unique, so an outside namesake can't be ruled out;
     pets still make a name ambiguous), a name the player's `target`, `mouseover` or `focus` shares
     with another GUID, another unit's cast, the group form, anything in combat (SENT's target can
