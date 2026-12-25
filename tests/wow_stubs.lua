@@ -817,9 +817,11 @@ function UnitIsGhost(unit)
     return u ~= nil and u.ghost or false
 end
 function IsModifierKeyDown() return WoW.modifier == true end
+-- The key it stands for: the secure action then reads shift-type2 and casts nothing.
+function IsShiftKeyDown() return WoW.modifier == true end
 
 ------------------------------------------------------------
--- Secure snippets and state drivers (r54, #166)
+-- Secure snippets and state drivers (r55, #166)
 ------------------------------------------------------------
 
 -- WowTestKit #156: the macro-conditional functions a snippet may call

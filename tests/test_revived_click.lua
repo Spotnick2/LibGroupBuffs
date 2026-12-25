@@ -1,6 +1,6 @@
 ------------------------------------------------------------
 -- test_revived_click.lua - in combat, a row's right click goes to a member who
--- died and came back during the fight (r54, #166).
+-- died and came back during the fight (r55, #166).
 --
 -- The snippets run here as the client runs them: the kit compiles them in the
 -- restricted scope, with the state drivers polled every 0.2 s.
@@ -154,7 +154,7 @@ H.check(s == GRP and u == left, "the left click is unchanged: " .. tostring(s) .
 goes(row(), "party2", "and didn't use up the revival")
 -- A modified right click casts nothing, as before, and uses nothing up.
 WoW.modifier = true
-click(row())
+H.check(click(row()) == nil, "a modified right click casts nothing")
 click(row())
 WoW.modifier = nil
 goes(row(), "party2", "a modified click isn't counted")
@@ -265,6 +265,29 @@ for _, keyDown in ipairs({ false, true }) do
     WoW.click(row(), "RightButton", false)
     goes(row(), "party2", "a modified press isn't counted" .. w)
     goes(row(), "party2", "nor takes one of the two" .. w)
+end
+
+-- A plain press that ends another way: with a modifier down, or off the row,
+-- where no release arrives. It may have cast, so it is one of the two.
+for _, keyDown in ipairs({ false, true }) do
+    for _, off in ipairs({ false, true }) do
+        local w = (off and ", let go off the row" or ", let go with a modifier")
+            .. (keyDown and " (casts on press)" or " (casts on release)")
+        party({ keyDown = keyDown })
+        today = row():GetAttribute("unit2")
+        pull()
+        die("party2")
+        WoW.secureActions = {}
+        WoW.click(row(), "RightButton", true)
+        if not off then
+            WoW.modifier = true
+            WoW.click(row(), "RightButton", false)
+            WoW.modifier = nil
+        end
+        H.eq(#WoW.secureActions, keyDown and 1 or 0, "what it cast" .. w)
+        goes(row(), "party2", "one more" .. w)
+        goes(row(), today, "and never a third" .. w)
+    end
 end
 
 -- A release with no press (a macro's /click): the redirect, and it's counted.
@@ -523,6 +546,51 @@ ui.revive = nil
 ui:Update()
 H.eq(ui.revive, nil, "no secure handlers: nothing built, nothing thrown")
 SecureHandlerWrapScript = wrap
+
+------------------------------------------------------------
+-- Each member's own rank (r54, #169)
+------------------------------------------------------------
+local function ranked(levels)
+    party()
+    for i, id in ipairs({ 1243, 1244, 1245, 2791, 10937, 10938 }) do WoW.Know(id, SNGL, "Rank " .. i) end
+    for u, n in pairs(levels) do set(u, { level = n }) end
+    rh.def("fort").snglRanks = { { 1243, 1 }, { 1244, 12 }, { 1245, 24 }, { 2791, 36 }, { 10937, 48 }, { 10938, 60 } }
+    rh.engine:RefreshSpells()
+    ui:Update()
+end
+local function rank(unit, spell, what)
+    local u, s, n = click(row())
+    H.check(u == unit and s == spell and n == 1, what .. ": " .. tostring(s) .. " on " .. tostring(u))
+end
+ranked({ player = 60, party1 = 60, party2 = 21, party3 = 60 })
+today = row():GetAttribute("unit2")
+H.check(today ~= "party2", "the low one isn't the wired aim")
+pull()
+dead("party1", "party2")
+alive("party2")
+alive("party1")
+WoW.mouseOver[row()] = true
+H.runScript(row(), "OnEnter")
+H.check(WoW.tooltipText():find("Right  " .. SNGL .. " rank 3 on Mirel Dawnsong", 1, true) ~= nil,
+    "the hint names their rank: " .. WoW.tooltipText())
+rank("party2", 1245, "a level 21 gets rank 3")
+rank("party1", SNGL, "a 60 the highest, by name")
+rank("party2", 1245, "rank 3 again")
+rank("party1", SNGL, "the highest again")
+rank(today, SNGL, "then as before")
+H.eq(row():GetAttribute("spell-revived"), nil, "and nothing left on the row")
+WoW.mouseOver[row()] = nil
+
+ranked({ player = 60, party1 = 60, party2 = 60, party3 = 60 })
+rh.def("fort").snglRanks = { { 2791, 36 }, { 10937, 48 }, { 10938, 60 } }
+set("party2", { level = 5 })
+rh.engine:RefreshSpells()
+ui:Update()
+today = row():GetAttribute("unit2")
+pull()
+die("party2")
+rank(today, SNGL, "too low for every rank: not followed")
+ends()
 
 ------------------------------------------------------------
 -- What the tooltip says

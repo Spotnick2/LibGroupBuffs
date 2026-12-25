@@ -640,9 +640,9 @@ and the like name those sections.
       rest of `nNeed`), grey dead, white offline, in that order in the one `missCount` string. A second region would be missing on a row an older copy built.
       All dead: "DEAD" on a grey bar. A popover row says "DEAD", the combat list "dead"/"revived".
     - The hint names who the right click buffs, and is redrawn under a resting pointer when that
-      changes (`_hintRight`). In combat the aim is what was wired at the pull, or since r54 whoever
+      changes (`_hintRight`). In combat the aim is what was wired at the pull, or since r55 whoever
       came back (below).
-  - **The right click in combat goes to whoever died and came back** (r54, #166 item 5; the owner's
+  - **The right click in combat goes to whoever died and came back** (r55, #166 item 5; the owner's
     option C). Section "Revived in combat" of `LibGroupBuffs.lua`; `tests/test_revived_click.lua`.
     - **How:** one hidden `SecureHandlerStateTemplate` header per window (`ui.revive`), made by the
       first rebuild, with a state driver per member. Its snippets write the row's `unit-revived`, and
@@ -653,9 +653,13 @@ and the like name those sections.
       revival and row, since a click out of range or on the global cooldown casts nothing and no
       snippet can know; fewest clicks first, then first back. Dead again: off the list. Dead already at
       the pull and back during it counts: the aim wired then passed them over.
-    - **The press picks, the release keeps that pick and counts it** (Codex on #168): a snippet can't
-      tell which edge casts, so both must go to the same member. The press's member dead by then:
-      today's aim, uncounted.
+    - **The press picks and uses up one click, the release keeps that pick** (Codex on #168): a snippet
+      can't tell which edge casts. Not by `ActionButtonUseKeyDown` either: Blizzard's
+      `SecureActionButton_OnClick` can take a real mouse press on the release whatever it says. So a
+      click let go off the row, or with a modifier down, stays used up though it may not have cast:
+      one try too few, never a third cast. The press's member dead by the release: today's aim.
+    - **Each member's own rank** (`Engine:SpellOn`, #169): the rebuild writes `lgb-spell-<unit>` on the
+      row and the snippet copies it to `spell-revived`. A member too low for every rank isn't followed.
     - **Units are positions.** Any change of the group's size in combat (`lgb-group`, asked by a driver
       and again at the click) stops it until the next rebuild. A leave and a join between two polls
       isn't seen. A move to another subgroup doesn't stop it: the window's rows are as they were at the

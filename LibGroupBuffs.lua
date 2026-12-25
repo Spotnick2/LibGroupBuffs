@@ -15,7 +15,7 @@
 -- fills it in place: see AGENTS.md, "An upgrade reuses the existing tables".
 -- ============================================================================
 
-local MAJOR, MINOR = "LibGroupBuffs-1.0", 54
+local MAJOR, MINOR = "LibGroupBuffs-1.0", 55
 local lib = LibStub:NewLibrary(MAJOR, MINOR)
 if not lib then return end          -- an equal or newer copy is already loaded
 
@@ -3351,7 +3351,7 @@ do -- UI ======================================================================
 --     mouse edges registered (API.ClickEdges), no typerelease. Nothing of
 --     ours writes an attribute under combat lockdown - the client refuses it.
 --     The one exception is the client's own: the snippets that aim a right
---     click at a revived member (r54, "Revived in combat" below).
+--     click at a revived member (r55, "Revived in combat" below).
 --   * Both frames parent secure buttons, which makes them PROTECTED: in
 --     combat the client refuses to hide, move, re-anchor or unclamp them, and
 --     refuses to stop a drag. Nothing here touches them while locked down;
@@ -5663,7 +5663,7 @@ function Methods:ShowClickHint(row)
     local engine = self.engine
     local function resolve(which)
         if InCombatLockdown() then
-            -- Somebody came back during the fight: they're next (r54, #166).
+            -- Somebody came back during the fight: they're next (r55, #166).
             local revived = which == 2 and row:GetAttribute("unit-revived")
             if revived then return row:GetAttribute("spell-revived"), revived end
             return row:GetAttribute("spell" .. which), row:GetAttribute("unit" .. which)
@@ -5910,7 +5910,7 @@ function Methods:RowPostClick(r)
     if self.previewGroups then return end
     if InCombatLockdown() then
         -- The snippets have moved on to whoever is next: name them now, not
-        -- at the next tick (r54, #166).
+        -- at the next tick (r55, #166).
         if self.hintRow == r and r._hintRevived ~= r:GetAttribute("unit-revived") then
             WithAuraPass(self, function(ui) ui:ShowClickHint(r) end)
         end
@@ -6183,7 +6183,7 @@ function Methods:OnCombatEnd()
     end
 end
 
--- ─── Revived in combat (r54, #166) ──────────────────────────────────────────
+-- ─── Revived in combat (r55, #166) ──────────────────────────────────────────
 --
 -- In combat a row's right click goes to a member who died and came back during
 -- the fight, else to whoever was wired before the pull, as always. No addon
@@ -6196,9 +6196,14 @@ end
 --     type-revived, spell-revived and unit-revived. The last is the snippets'
 --     alone, and it is who the next click goes to, so the tooltip reads it.
 --   * Both mouse edges arrive and exactly one casts (API.ClickEdges), which a
---     snippet can't tell. So the press picks and the release keeps that pick,
---     whichever casts: a release goes to the revival the press was aimed at, or
---     where the press went when that was today's aim. The release counts it.
+--     snippet can't tell. So the press picks, and uses up one of that
+--     revival's clicks; the release keeps the pick, whichever casts: it goes
+--     to the revival the press was aimed at, or where the press went when that
+--     was today's aim. Let go off the row, or with a modifier down, the click
+--     stays used up: it may have cast, and nobody gets a third.
+--   * spell-revived is the rank that lands on that member (r54, #169), worked
+--     out by the rebuild into lgb-spell-<unit>. One too low for every rank
+--     isn't followed.
 --   * A snippet can't know whether a cast landed: out of range, or on the
 --     global cooldown, nothing went out. So each revival gets TWO clicks per
 --     row, whoever had fewest first, then whoever came back first.
@@ -6220,7 +6225,8 @@ end
 local REVIVE_REV = 1
 local REVIVE_BODIES = {
     -- Who a row's right click goes to: written on the row, and returned with
-    -- the number of their revival. With `only`, that revival or nobody.
+    -- the number of their revival. With `only`, that revival or nobody, its
+    -- clicks used up or not.
     ["lgb-aim"] = [[
         local i, only = ...
         local row = self:GetFrameRef("row" .. i)
@@ -6232,13 +6238,14 @@ local REVIVE_BODIES = {
         if units and not self:GetAttribute("lgb-stale") and SecureCmdOptionParse("[combat] 1") then
             for unit, n in pairs(order) do
                 local c = clicked[i .. "/" .. n] or 0
-                if c < 2 and (not only or n == only) and strfind(units, " " .. unit .. " ", 1, true)
+                if ((only and n == only) or (not only and c < 2)) and strfind(units, " " .. unit .. " ", 1, true)
                     and UnitExists(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit)
                     and (not best or c < clicks or (c == clicks and n < turn)) then
                     best, clicks, turn = unit, c, n
                 end
             end
         end
+        row:SetAttribute("spell-revived", best and row:GetAttribute("lgb-spell-" .. best) or nil)
         row:SetAttribute("unit-revived", best)
         return best, turn
     ]],
@@ -6277,17 +6284,19 @@ local REVIVE_BODIES = {
         local unit, turn = self:RunAttribute("lgb-aim", i, not down and held or nil)
         if unit then
             if down then pressed[i] = turn end
-            return "revived", turn
+            -- 0: the press has counted this one.
+            return "revived", not down and held and 0 or turn
         end
         -- Today's aim, for the press took it or its member can't be cast on any
         -- more. The row names the next one again.
         if held and not down then self:RunAttribute("lgb-aim", i) end
     ]],
     ["lgb-clicked"] = [[
-        local i, turn, down = ...
-        if down then return end
-        local key = i .. "/" .. turn
-        clicked[key] = (clicked[key] or 0) + 1
+        local i, turn = ...
+        if turn > 0 then
+            local key = i .. "/" .. turn
+            clicked[key] = (clicked[key] or 0) + 1
+        end
         self:RunAttribute("lgb-aim", i)
     ]],
     ["_onstate-lgbfight"] = [[ if newstate == "out" then self:RunAttribute("lgb-forget") end ]],
@@ -6324,7 +6333,8 @@ local function ReviveHeader(self)
     return rv
 end
 
--- Whom a row's right click may follow, as " raid3 raid7 ", or nil.
+-- Whom a row's right click may follow, as " raid3 raid7 ", or nil. The spell
+-- for each goes on the row.
 local function RevivableUnits(self, r)
     -- _secondary is the group form for somebody who knows no single one: that
     -- would spend a reagent (Codex F2 on #166). A preview's rows have none.
@@ -6332,7 +6342,11 @@ local function RevivableUnits(self, r)
     if GetNumGroupMembers() == 0 or r._gNum >= lib.Engine.PET_GROUP then return nil end
     local out = {}
     for _, m in ipairs(r._members) do
-        if m.class ~= "HUNTER" then out[#out + 1] = m.unit end
+        local spell = m.class ~= "HUNTER" and self.engine:SpellOn(m.unit, r._def, r._secondary)
+        if spell then
+            out[#out + 1] = m.unit
+            r:SetAttribute("lgb-spell-" .. m.unit, spell)
+        end
     end
     return out[1] and " " .. table.concat(out, " ") .. " " or nil
 end
@@ -6362,7 +6376,7 @@ local function WireRevived(self)
             SecureHandlerSetFrameRef(h, "row" .. i, r)
             SecureHandlerWrapScript(r, "OnClick", h,
                 "return control:RunAttribute('lgb-click', " .. i .. ", button, down)",
-                "control:RunAttribute('lgb-clicked', " .. i .. ", message, down)")
+                "control:RunAttribute('lgb-clicked', " .. i .. ", message)")
             rv.rows = i
             h:SetAttribute("lgb-rows", i)
         end
@@ -6370,7 +6384,6 @@ local function WireRevived(self)
         if units then for unit in units:gmatch("%S+") do wanted[unit] = true end end
         r:SetAttribute("lgb-units", units)
         r:SetAttribute("type-revived", units and "spell" or nil)
-        r:SetAttribute("spell-revived", units and r._secondary or nil)
     end
     for unit in pairs(rv.units) do
         if not wanted[unit] then
