@@ -95,12 +95,6 @@ assert(OLD_MINOR == tonumber(OLD:sub(2)), "coexist: " .. OLD_FILE .. " declares 
 dofile("tests/wow_stubs.lua")          -- the standalone's own layer
 -- Buffy's, as its tests/harness.lua declares them.
 WoW.allowGlobal("Buffy", "BuffyDB", "BuffyAccountDB", "SLASH_BUFFY1", "GlassUI")
--- Buffy and Priestly hand an error in their settings page to the client's error handler and log
--- in without it. The kit has none (WowTestKit #158), so this one records what it gets, and the
--- last check fails on any: an error here never passes unseen.
-local handled = {}
-WoW.allowGlobal("geterrorhandler")
-geterrorhandler = function() return function(e) handled[#handled + 1] = tostring(e) end end
 WoW.allowMethod("SetNormalTexture", "SetPushedTexture", "SetHighlightTexture", "SetCheckedTexture",
     "EnableKeyboard")
 WoW.SetPlayerDefaults({ class = CLASS, name = "Coexist Testcase", level = 60 })
@@ -207,7 +201,11 @@ WoW.flushTimers()
 
 local L = HOST .. " " .. ORDER .. ": "
 
+-- Buffy and Priestly hand an error in their settings page to the client's error handler and log
+-- in without it. The kit's handler keeps each in WoW.errors, so an error here never passes unseen.
 local function finish()
+    local handled = {}
+    for i, e in ipairs(WoW.errors) do handled[i] = tostring(e) end
     eq(table.concat(handled, " | "), "", L .. "no error went to the client's error handler")
     done("coexist " .. HOST .. " " .. ORDER)
 end

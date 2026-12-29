@@ -824,12 +824,6 @@ function IsShiftKeyDown() return WoW.modifier == true end
 -- Secure snippets and state drivers (r55, #166)
 ------------------------------------------------------------
 
--- WowTestKit #156: the macro-conditional functions a snippet may call
--- (RestrictedEnvironment.lua, DIRECT_MACRO_CONDITIONAL_NAMES). Only the ones
--- the window's snippets use; UnitIsFeignDeath isn't on the client's list.
-for _, name in ipairs({ "UnitExists", "UnitIsDead", "UnitIsGhost", "IsModifierKeyDown", "SecureCmdOptionParse" }) do
-    WoW.SECURE_SCOPE[name] = WoW.SECURE_SCOPE[name] or function(...) return _G[name](...) end
-end
 -- [dead] agreed with UnitIsDeadOrGhost in a raid, never with a ghost in it.
 WoW.CONDITIONS.exists = WoW.CONDITIONS.exists or function(_, unit) return UnitExists(unit) end
 WoW.CONDITIONS.dead = WoW.CONDITIONS.dead or function(_, unit) return UnitIsDeadOrGhost(unit) end

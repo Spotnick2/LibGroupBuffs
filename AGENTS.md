@@ -671,7 +671,7 @@ and the like name those sections.
       a body, raise `REVIVE_REV`. A body can't contain `function` or a brace, comments included.
     - **Measured** (71619, a raid): the drivers and snippets see deaths and revivals in combat.
       **Not measured:** a snippet changing what a cast button does in combat, and a ghost. The
-      stub's snippet scope and `_onstate` runs stand in for WowTestKit #156 and its #77 gap.
+      stub's `_onstate` runs stand in for WowTestKit's #77 gap.
   - **Not covered:** a walk that sees some auras but quietly not ours under secrecy would answer a
     live NONE, which this can't help (cause B on #130). The `landed` run saw the walk throw
     instead. The original report's "still MISS after the fight" (Shadow Protection, BRS) didn't
